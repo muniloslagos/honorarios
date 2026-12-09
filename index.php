@@ -88,17 +88,10 @@ $envExists = is_file(__DIR__ . '/.env');
 <body>
     <main class="card">
         <h1>Sistema de Administracion de Honorarios</h1>
-        <p>Inicio de sesion con ClaveUnica o con credenciales locales de desarrollo para trabajar en paralelo.</p>
+        <p>Inicio de sesión con ClaveÚnica o con correo y clave.</p>
         <?php if (($_GET['notice'] ?? '') === 'claveunica_denied'): ?>
             <div class="warn" role="alert">Acceso denegado. Tu RUN no tiene un perfil habilitado en Honorarios. Comunícate con el administrador del sistema. Se ha solicitado el cierre de tu sesión en ClaveÚnica.</div>
         <?php endif; ?>
-
-        <div class="roles">
-            <div class="role"><strong>Administrador:</strong> habilitado para pruebas locales</div>
-            <div class="role"><strong>RRHH:</strong> habilitado para pruebas locales</div>
-            <div class="role"><strong>Finanzas:</strong> habilitado para pruebas locales</div>
-            <div class="role"><strong>Honorario:</strong> activo para login y dashboard</div>
-        </div>
 
         <div class="login-actions">
             <a class="btn-cu btn-m rounded-none" href="login.php?mode=claveunica" aria-label="Iniciar sesión con ClaveÚnica">
@@ -106,7 +99,7 @@ $envExists = is_file(__DIR__ . '/.env');
                 <span class="texto" aria-hidden="true">Iniciar sesión</span>
             </a>
             <?php if (isLocalAuthEnabled()): ?>
-                <a class="btn" href="login.php">Ingresar modo local</a>
+                <a class="btn" href="login.php">Ingresar con correo y clave</a>
             <?php endif; ?>
         </div>
 
@@ -114,7 +107,6 @@ $envExists = is_file(__DIR__ . '/.env');
             <div class="warn">No existe .env en este despliegue. El sistema cargo .env.example como respaldo. Crea .env en el servidor para definir credenciales reales y RUN autorizados.</div>
         <?php endif; ?>
 
-        <p class="foot">Si tu RUN no esta en la lista permitida del perfil Honorario, el acceso sera rechazado.</p>
     </main>
 </body>
 </html>

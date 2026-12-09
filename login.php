@@ -51,27 +51,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <body>
     <div class="wrap">
         <div class="card">
-            <h1>Acceso local</h1>
-            <p>Usa este formulario para trabajar de forma local sin depender de ClaveÚnica.</p>
+            <h1>Iniciar sesión</h1>
+            <p>Ingresa con tu correo y clave o con ClaveÚnica.</p>
             <?php if ($error !== ''): ?><div class="error"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
             <form method="post">
-                <label>Usuario</label>
+                <label>Correo o usuario</label>
                 <input name="username" required>
                 <label>Clave</label>
                 <input type="password" name="password" required>
                 <button type="submit">Ingresar</button>
             </form>
-            <?php if (in_array(strtolower((string) envValue('APP_ENV', 'production')), ['local', 'development', 'dev', 'test', 'testing'], true)): ?>
-            <div class="hint">
-                <strong>Credenciales de desarrollo:</strong>
-                <ul>
-                    <li>Administrador: admin / admin123</li>
-                    <li>RRHH: rrhh / rrhh123</li>
-                    <li>Finanzas: finanzas / finanzas123</li>
-                    <li>Honorario: honorario / honorario123</li>
-                </ul>
-            </div>
-            <?php endif; ?>
             <p class="muted">También puedes ingresar con ClaveÚnica:</p>
             <a class="btn-cu btn-m rounded-none" href="login.php?mode=claveunica" aria-label="Continuar con ClaveÚnica">
                 <span class="cl-claveunica" aria-hidden="true"></span>
