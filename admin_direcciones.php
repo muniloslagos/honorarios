@@ -4,12 +4,15 @@ declare(strict_types=1);
 require_once __DIR__ . '/src/auth.php';
 require_once __DIR__ . '/src/db.php';
 require_once __DIR__ . '/src/admin_navigation.php';
+require_once __DIR__ . '/src/sgd.php';
 
 header('Content-Type: text/html; charset=UTF-8');
 $auth = requireRole(ROLE_ADMIN);
 $pdo = db();
 $success = '';
 $error = '';
+$sgdReady = (bool) $pdo->query("SHOW COLUMNS FROM directions LIKE 'sgd_mailbox_id'")->fetch();
+$_SESSION['direction_edit_csrf'] ??= bin2hex(random_bytes(32));
 
 function directionCode(string $name): string
 {
@@ -23,11 +26,26 @@ try {
         $action = (string) ($_POST['action'] ?? '');
         $id = (int) ($_POST['direction_id'] ?? 0);
         if ($action === 'save') {
+            if (!hash_equals($_SESSION['direction_edit_csrf'], (string) ($_POST['csrf'] ?? ''))) {
+                throw new RuntimeException('El formulario venció. Vuelve a abrirlo.');
+            }
             $name = trim((string) ($_POST['name'] ?? ''));
             $mailboxType = strtoupper(trim((string) ($_POST['mailbox_type'] ?? 'DIRECCION')));
             $active = isset($_POST['is_active']) ? 1 : 0;
             if (!in_array($mailboxType, ['DIRECCION', 'DEPARTAMENTO'], true)) throw new RuntimeException('El tipo de buzón no es válido.');
             if ($name === '') throw new RuntimeException('El nombre de la dirección es obligatorio.');
+            $destination = $_POST['sgd_destination'] ?? null;
+            $mailboxId = $typeId = null;
+            if ($destination !== null) {
+                if (!$sgdReady || !is_string($destination)) throw new RuntimeException('No se puede guardar el destino SGD.');
+                if ($destination !== '') {
+                    [$mailboxId, $typeId] = array_pad(explode(':', $destination, 2), 2, '');
+                    if (!sgdDestinationIsAuthorized(sgdCatalog(), $mailboxId, $typeId)) {
+                        throw new RuntimeException('El destino no está autorizado para Honorarios.');
+                    }
+                }
+            }
+            $pdo->beginTransaction();
             if ($id > 0) {
                 $stmt = $pdo->prepare('UPDATE directions SET name=:name,mailbox_type=:mailbox_type,is_active=:active WHERE id=:id');
                 $stmt->execute(['name'=>$name,'mailbox_type'=>$mailboxType,'active'=>$active,'id'=>$id]);
@@ -44,6 +62,12 @@ try {
                 $stmt = $pdo->prepare('INSERT INTO directions(name,code,mailbox_type,is_active) VALUES (:name,:code,:mailbox_type,:active)');
                 $stmt->execute(['name'=>$name,'code'=>$code,'mailbox_type'=>$mailboxType,'active'=>$active]);
             }
+            if ($id < 1) $id = (int) $pdo->lastInsertId();
+            if ($destination !== null) {
+                $pdo->prepare('UPDATE directions SET sgd_mailbox_id=?,sgd_document_type_id=? WHERE id=?')
+                    ->execute([$mailboxId, $typeId, $id]);
+            }
+            $pdo->commit();
             $success = 'Dirección guardada correctamente.';
         } elseif ($action === 'delete') {
             if ($id < 1) throw new RuntimeException('Dirección no encontrada.');
@@ -52,6 +76,7 @@ try {
         }
     }
 } catch (Throwable $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
     $error = $e instanceof PDOException && (string) $e->getCode() === '23000'
         ? 'No se puede eliminar esta dirección porque tiene usuarios, documentos o directores asociados.'
         : $e->getMessage();
@@ -68,6 +93,23 @@ if ($editId > 0) {
     foreach ($directions as $row) if ((int)$row['id'] === $editId) $editing = $row;
     if ($editing === null) $error = 'Dirección no encontrada.';
 }
+$catalog = [];
+$catalogError = '';
+$savedDestination = ($editing['sgd_mailbox_id'] ?? '') . ':' . ($editing['sgd_document_type_id'] ?? '');
+if ($showForm) {
+    if (!$sgdReady) {
+        $catalogError = 'Aplica la migración 018 para configurar destinos del SGD.';
+    } elseif (!sgdIsConfigured()) {
+        $catalogError = 'La conexión al SGD no está configurada.';
+    } else {
+        try {
+            $catalog = sgdCatalog();
+            if (!$catalog) $catalogError = 'El SGD no devolvió destinos autorizados para Honorarios.';
+        } catch (Throwable $e) {
+            $catalogError = 'No se pudo consultar el catálogo del SGD. Revisa la conexión y los permisos de Honorarios.';
+        }
+    }
+}
 ?>
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Direcciones | Administración</title>
 <style>
@@ -76,6 +118,6 @@ if ($editId > 0) {
     <?php require __DIR__ . '/src/municipal_brand.php'; ?>
 <header class="top"><div><h1>Direcciones</h1><p class="muted">Administra las direcciones que recibirán documentos.</p></div><?php if(!$showForm):?><a class="btn" href="?new=1">Agregar dirección</a><?php endif;?></header>
 <?php if($success):?><div class="alert ok"><?=htmlspecialchars($success)?></div><?php endif;?><?php if($error):?><div class="alert err"><?=htmlspecialchars($error)?></div><?php endif;?>
-<?php if($showForm):?><section class="card"><div class="card-head"><strong><?=$editing?'Editar dirección':'Agregar dirección'?></strong></div><form method="post" class="form"><input type="hidden" name="action" value="save"><input type="hidden" name="direction_id" value="<?=(int)($editing['id']??0)?>"><div><label>Nombre de la dirección o departamento</label><input name="name" value="<?=htmlspecialchars((string)($editing['name']??''))?>" required autofocus></div><div><label>Tipo de buzón</label><select name="mailbox_type"><option value="DIRECCION" <?=($editing['mailbox_type']??'DIRECCION')==='DIRECCION'?'selected':''?>>Dirección</option><option value="DEPARTAMENTO" <?=($editing['mailbox_type']??'DIRECCION')==='DEPARTAMENTO'?'selected':''?>>Departamento</option></select></div><div><label class="switch"><input type="checkbox" name="is_active" <?=!$editing||(int)$editing['is_active']===1?'checked':''?>>Habilitada</label><div class="actions"><button class="btn">Guardar</button><a class="btn light" href="admin_direcciones.php">Cancelar</a></div></div></form><?php if($editing):?><form method="post" style="padding:0 20px 20px" onsubmit="return confirm('¿Eliminar esta dirección?')"><input type="hidden" name="action" value="delete"><input type="hidden" name="direction_id" value="<?=$editing['id']?>"><button class="btn danger">Eliminar dirección</button></form><?php endif;?></section><?php endif;?>
+<?php if($showForm):?><section class="card"><div class="card-head"><strong><?=$editing?'Editar dirección':'Agregar dirección'?></strong></div><form method="post" class="form"><input type="hidden" name="action" value="save"><input type="hidden" name="csrf" value="<?=htmlspecialchars($_SESSION['direction_edit_csrf'])?>"><input type="hidden" name="direction_id" value="<?=(int)($editing['id']??0)?>"><div><label>Nombre de la dirección o departamento</label><input name="name" value="<?=htmlspecialchars((string)($editing['name']??''))?>" required autofocus></div><div><label>Tipo de buzón</label><select name="mailbox_type"><option value="DIRECCION" <?=($editing['mailbox_type']??'DIRECCION')==='DIRECCION'?'selected':''?>>Dirección</option><option value="DEPARTAMENTO" <?=($editing['mailbox_type']??'DIRECCION')==='DEPARTAMENTO'?'selected':''?>>Departamento</option></select></div><div style="grid-column:1/-1"><label for="sgd_destination">Buzón y tipo documental del SGD</label><?php if ($catalogError !== ''): ?><p role="status"><?=htmlspecialchars($catalogError)?></p><?php else: ?><select id="sgd_destination" name="sgd_destination"><option value="">Sin destino asignado</option><?php foreach ($catalog as $item): $key=$item['id_buzon'].':'.$item['id_tipo_documento']; ?><option value="<?=htmlspecialchars($key)?>" <?=$key === $savedDestination ? 'selected' : ''?>><?=htmlspecialchars($item['buzon'].' — '.$item['tipo_documento'])?></option><?php endforeach; ?></select><?php endif; ?></div><div><label class="switch"><input type="checkbox" name="is_active" <?=!$editing||(int)$editing['is_active']===1?'checked':''?>>Habilitada</label><div class="actions"><button class="btn">Guardar</button><a class="btn light" href="admin_direcciones.php">Cancelar</a></div></div></form><?php if($editing):?><form method="post" style="padding:0 20px 20px" onsubmit="return confirm('¿Eliminar esta dirección?')"><input type="hidden" name="action" value="delete"><input type="hidden" name="direction_id" value="<?=$editing['id']?>"><button class="btn danger">Eliminar dirección</button></form><?php endif;?></section><?php endif;?>
 <section class="card"><div class="card-head"><strong>Direcciones registradas</strong></div><div class="table-wrap"><table><thead><tr><th>Dirección</th><th>Tipo</th><th>Estado</th><th>Usuarios</th><th>Directores</th><th></th></tr></thead><tbody><?php foreach($directions as $d):?><tr><td><strong><?=htmlspecialchars($d['name'])?></strong></td><td><?=($d['mailbox_type']??'DIRECCION')==='DEPARTAMENTO'?'Departamento':'Dirección'?></td><td><span class="status <?=$d['is_active']?'':'off'?>"><?=$d['is_active']?'Habilitada':'Deshabilitada'?></span></td><td><?=$d['users_count']?></td><td><?=$d['directors_count']?></td><td><a class="btn light icon-btn" href="?edit=<?=$d['id']?>" title="Editar dirección" aria-label="Editar dirección">✎</a></td></tr><?php endforeach;?><?php if(!$directions):?><tr><td colspan="6" class="muted">No hay direcciones registradas.</td></tr><?php endif;?></tbody></table></div></section>
 </main></div></body></html>

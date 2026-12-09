@@ -418,6 +418,7 @@ $observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_
             <nav class="menu" aria-label="Menu principal">
                 <a class="menu-item active" href="dashboard.php">Inicio <span class="menu-tag">Home</span></a>
                 <a class="menu-item" href="convenios.php">Mis convenios <span class="menu-tag">Activo</span></a>
+                <a class="menu-item" href="perfil_direccion.php">Mi perfil</a>
                 <a class="menu-item" href="decretos.php">Mis decretos <span class="menu-tag">Activo</span></a>
                 <a class="menu-item" href="informe_mensual.php">Informe mensual <span class="menu-tag">Prioridad</span></a>
                 <a class="menu-item" href="#">Carga PDF firmado <span class="menu-tag">Prox.</span></a>
