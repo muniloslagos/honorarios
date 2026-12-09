@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
     CASE WHEN source_type = 'CONVENIO' THEN agreement_id ELSE NULL END
   ) STORED,
 
-  status ENUM('BORRADOR', 'ENVIADO', 'OBSERVADO', 'APROBADO', 'RECHAZADO', 'APROBADO_PAGO') NOT NULL DEFAULT 'BORRADOR',
+  status ENUM('BORRADOR', 'ENVIADO', 'OBSERVADO', 'APROBADO', 'RECHAZADO', 'APROBADO_PAGO', 'SGD_PENDIENTE', 'ENVIADO_SGD') NOT NULL DEFAULT 'BORRADOR',
   observations TEXT NULL,
 
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -182,6 +182,37 @@ CREATE TABLE IF NOT EXISTS monthly_report_files (
   CONSTRAINT fk_monthly_report_files_report
     FOREIGN KEY (report_id) REFERENCES monthly_reports(id)
     ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Envíos de certificados al Sistema de Gestión Documental (SGD)
+CREATE TABLE IF NOT EXISTS certificate_sgd_submissions (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  report_id BIGINT UNSIGNED NOT NULL,
+  certificate_file_id BIGINT UNSIGNED NULL,
+  version INT UNSIGNED NOT NULL,
+  external_reference VARCHAR(120) NOT NULL,
+  mailbox_id VARCHAR(100) NOT NULL,
+  document_type_id VARCHAR(100) NOT NULL,
+  matter VARCHAR(255) NULL,
+  pdf_sha256 CHAR(64) NOT NULL,
+  pdf_original_name VARCHAR(255) NOT NULL,
+  pdf_snapshot_path VARCHAR(255) NOT NULL,
+  sgd_document_id VARCHAR(120) NULL,
+  sent_at DATETIME NULL,
+  last_attempt_at DATETIME NULL,
+  last_http_status SMALLINT UNSIGNED NULL,
+  last_error TEXT NULL,
+  current_stage VARCHAR(255) NULL,
+  mailboxes_json LONGTEXT NULL,
+  last_status_checked_at DATETIME NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_certificate_sgd_reference (external_reference),
+  UNIQUE KEY uq_certificate_sgd_file (certificate_file_id),
+  UNIQUE KEY uq_certificate_sgd_version (report_id, version),
+  KEY idx_certificate_sgd_document (sgd_document_id),
+  CONSTRAINT fk_certificate_sgd_report FOREIGN KEY (report_id) REFERENCES monthly_reports(id) ON DELETE CASCADE,
+  CONSTRAINT fk_certificate_sgd_file FOREIGN KEY (certificate_file_id) REFERENCES monthly_report_files(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 -- -----------------------------------------------------

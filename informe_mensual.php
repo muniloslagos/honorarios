@@ -5,10 +5,12 @@ require_once __DIR__ . '/src/auth.php';
 require_once __DIR__ . '/src/honorario_data.php';
 require_once __DIR__ . '/src/mailer.php';
 require_once __DIR__ . '/src/convenio_report_pdf.php';
+require_once __DIR__ . '/src/sgd_certificate.php';
 
 $authUser = requireRole(ROLE_HONORARIO);
 $dbUser = ensureHonorarioDbUser($authUser);
 $pdo = db();
+$sgdStorageReady = sgdStorageAvailable($pdo);
 
 $configuredDirectionName = '';
 $configuredDirectionId = (int) ($dbUser['direction_id'] ?? 0);
@@ -29,7 +31,16 @@ if ((string) ($_GET['notice'] ?? '') === 'activities_saved') {
 } elseif ((string) ($_GET['notice'] ?? '') === 'draft_saved') {
     $success = 'Borrador guardado correctamente. Puedes continuar ahora o regresar más tarde.';
 } elseif ((string) ($_GET['notice'] ?? '') === 'manual_boleta_saved') {
-    $success = 'Antecedentes de la boleta guardados correctamente.';
+    $success = 'Documentos y antecedentes de la boleta guardados correctamente.';
+}
+
+function sgdJsonResponse(array $payload, int $status = 200): never
+{
+    http_response_code($status);
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
 }
 
 function pdfEscape(string $text): string
@@ -291,6 +302,120 @@ if ((string) ($_GET['action'] ?? '') === 'view_document_pdf' && $selectedReportI
     header('Content-Length: ' . filesize($resolved));
     header('X-Content-Type-Options: nosniff');
     readfile($resolved); exit;
+}
+
+if ((string) ($_GET['action'] ?? '') === 'sgd_catalog') {
+    try {
+        if (!sgdIsConfigured()) throw new RuntimeException('La integración con el SGD no está configurada en este servidor.');
+        $reportId = (int) ($_GET['report_id'] ?? 0);
+        $certificate = sgdReportDocument($pdo, $reportId, (int) $dbUser['id'], ($_GET['kind'] ?? '') === 'manual');
+        $submission = sgdSubmissionForCertificate($pdo, (int) $certificate['certificate_file_id']);
+        sgdJsonResponse([
+            'ok' => true,
+            'destinos' => sgdCatalog(),
+            'envio' => $submission === null ? null : [
+                'id_buzon' => (string) $submission['mailbox_id'],
+                'id_tipo_documento' => (string) $submission['document_type_id'],
+                'materia' => (string) ($submission['matter'] ?? ''),
+                'id_documento' => (string) ($submission['sgd_document_id'] ?? ''),
+                'referencia_externa' => (string) $submission['external_reference'],
+            ],
+        ]);
+    } catch (SgdApiException $e) {
+        sgdJsonResponse(['ok' => false, 'message' => $e->getMessage()], $e->httpStatus >= 400 ? $e->httpStatus : 502);
+    } catch (Throwable $e) {
+        sgdJsonResponse(['ok' => false, 'message' => $e->getMessage()], 400);
+    }
+}
+
+if ((string) ($_GET['action'] ?? '') === 'sgd_status') {
+    try {
+        $reportId = (int) ($_GET['report_id'] ?? 0);
+        $certificate = sgdReportDocument($pdo, $reportId, (int) $dbUser['id'], ($_GET['kind'] ?? '') === 'manual');
+        $submission = sgdSubmissionForCertificate($pdo, (int) $certificate['certificate_file_id']);
+        if ($submission === null || trim((string) ($submission['sgd_document_id'] ?? '')) === '') {
+            throw new RuntimeException('El documento todavía no tiene un envío confirmado por el SGD.');
+        }
+        $statusResult = sgdDocumentStatus((string) $submission['sgd_document_id']);
+        $mailboxesJson = json_encode($statusResult['bandejas'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $update = $pdo->prepare('UPDATE certificate_sgd_submissions
+                                 SET current_stage=:stage, mailboxes_json=:mailboxes,
+                                     last_status_checked_at=NOW(), last_http_status=:http, last_error=NULL
+                                 WHERE id=:id');
+        $update->execute([
+            'stage' => $statusResult['etapa'], 'mailboxes' => $mailboxesJson,
+            'http' => $statusResult['http_status'], 'id' => (int) $submission['id'],
+        ]);
+        sgdJsonResponse([
+            'ok' => true, 'id_documento' => (string) $submission['sgd_document_id'],
+            'etapa' => $statusResult['etapa'], 'bandejas' => $statusResult['bandejas'],
+        ]);
+    } catch (SgdApiException $e) {
+        sgdJsonResponse(['ok' => false, 'message' => $e->getMessage()], $e->httpStatus >= 400 ? $e->httpStatus : 502);
+    } catch (Throwable $e) {
+        sgdJsonResponse(['ok' => false, 'message' => $e->getMessage()], 400);
+    }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array((string) ($_POST['action'] ?? ''), ['send_certificate_sgd','send_manual_to_director'], true)) {
+    $submission = null;
+    try {
+        $manual = $_POST['action'] === 'send_manual_to_director';
+        if (!sgdIsConfigured()) throw new RuntimeException('La integración con el SGD no está configurada en este servidor.');
+        $reportId = (int) ($_POST['report_id'] ?? 0);
+        $mailboxId = trim((string) ($_POST['id_buzon'] ?? ''));
+        $documentTypeId = trim((string) ($_POST['id_tipo_documento'] ?? ''));
+        $matter = trim((string) ($_POST['materia'] ?? ''));
+        if ($mailboxId === '' || $documentTypeId === '') throw new RuntimeException('Selecciona un buzón y un tipo de documento.');
+        $matterLength = function_exists('mb_strlen') ? mb_strlen($matter, 'UTF-8') : strlen($matter);
+        if ($matterLength > 255) throw new RuntimeException('La materia no puede superar 255 caracteres.');
+
+        $certificate = sgdReportDocument($pdo, $reportId, (int) $dbUser['id'], $manual);
+        $catalog = sgdCatalog();
+        if (!sgdDestinationIsAuthorized($catalog, $mailboxId, $documentTypeId)) {
+            throw new SgdApiException('El buzón y tipo documental seleccionados no forman una combinación autorizada por el SGD.', 403);
+        }
+        $submission = sgdSubmissionForCertificate($pdo, (int) $certificate['certificate_file_id']);
+        if ($submission === null) $submission = sgdCreateCertificateSubmission($pdo, $certificate, $mailboxId, $documentTypeId, $matter, $manual);
+        sgdAssertSameSubmissionData($submission, $mailboxId, $documentTypeId, $matter);
+
+        if (trim((string) ($submission['sgd_document_id'] ?? '')) !== '') {
+            sgdJsonResponse(['ok' => true, 'message' => 'El documento ya estaba ingresado en el SGD.',
+                'id_documento' => (string) $submission['sgd_document_id'], 'reintento' => true]);
+        }
+
+        $pdo->prepare('UPDATE certificate_sgd_submissions SET last_attempt_at=NOW(), last_error=NULL WHERE id=:id')
+            ->execute(['id' => (int) $submission['id']]);
+        $snapshot = sgdAbsoluteUploadPath((string) $submission['pdf_snapshot_path']);
+        if (hash_file('sha256', $snapshot) !== (string)$submission['pdf_sha256']) throw new RuntimeException('La copia original del PDF ya no coincide con el envío registrado.');
+        $result = sgdSendPdf($snapshot, (string) $submission['external_reference'], $mailboxId, $documentTypeId, $matter);
+        $pdo->beginTransaction();
+        $update = $pdo->prepare('UPDATE certificate_sgd_submissions
+                                 SET sgd_document_id=:document, sent_at=COALESCE(sent_at,NOW()),
+                                     last_http_status=:http, last_error=NULL WHERE id=:id');
+        $update->execute(['document' => $result['id_documento'], 'http' => $result['http_status'], 'id' => (int) $submission['id']]);
+        if ($manual) {
+            $pdo->prepare("UPDATE monthly_reports SET status='ENVIADO_SGD',submitted_at=NOW(),director_rejection_observation=NULL,director_rejected_at=NULL,observations=NULL WHERE id=:report AND status='SGD_PENDIENTE'")->execute(['report'=>$reportId]);
+        }
+        $pdo->commit();
+        sgdJsonResponse(['ok' => true, 'message' => 'Por recibir en SGD · Firma solicitada',
+            'id_documento' => $result['id_documento'], 'reintento' => $result['http_status'] === 200]);
+    } catch (SgdApiException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        if (is_array($submission) && isset($submission['id'])) {
+            $pdo->prepare('UPDATE certificate_sgd_submissions SET last_http_status=:http,last_error=:error WHERE id=:id')
+                ->execute(['http' => $e->httpStatus ?: null, 'error' => $e->getMessage(), 'id' => (int) $submission['id']]);
+        }
+        sgdJsonResponse(['ok' => false, 'message' => $e->getMessage(), 'resultado_desconocido' => $e->outcomeUnknown],
+            $e->httpStatus >= 400 ? $e->httpStatus : 502);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        if (is_array($submission) && isset($submission['id'])) {
+            $pdo->prepare('UPDATE certificate_sgd_submissions SET last_error=:error WHERE id=:id')
+                ->execute(['error' => $e->getMessage(), 'id' => (int) $submission['id']]);
+        }
+        sgdJsonResponse(['ok' => false, 'message' => $e->getMessage()], 400);
+    }
 }
 $agreementsStmt = $pdo->prepare("SELECT a.id, a.agreement_number, a.start_date, a.end_date, a.program_item, a.installments_total,
                                         a.profession_experience, a.supervision_unit, d.decree_number,
@@ -660,7 +785,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (
                 (string) ($reportRow['status'] ?? '') !== 'RECHAZADO'
                 && (
-                    (string) ($reportRow['status'] ?? '') === 'ENVIADO'
+                    in_array((string) ($reportRow['status'] ?? ''), ['ENVIADO','SGD_PENDIENTE','ENVIADO_SGD'], true)
                     || (int) ($reportRow['has_pending_signature'] ?? 0) === 1
                     || (int) ($reportRow['has_employee_signature'] ?? 0) === 1
                 )
@@ -923,10 +1048,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $success = $source === 'MANUAL' ? 'Informe abierto para corrección. Puedes conservar el PDF original o eliminarlo y adjuntar uno corregido.' : 'Informe abierto para corrección. Corrige las actividades y prepara nuevamente el PDF.';
         } elseif ($action === 'save_manual_boleta') {
             $reportId = (int) ($_POST['report_id'] ?? 0);
+            $selectedReportId = $reportId;
+            $wizardStep = 2;
             $saveManualDraftOnly = (string) ($_POST['wizard_submit'] ?? 'save') === 'save';
             $number = trim((string) ($_POST['boleta_number'] ?? ''));
             $date = trim((string) ($_POST['boleta_date'] ?? ''));
-            $amountRaw = str_replace(['.', ','], ['', '.'], trim((string) ($_POST['boleta_amount'] ?? '')));
+            $amountRaw = trim((string) ($_POST['boleta_amount'] ?? ''));
             $amount = $amountRaw !== '' && is_numeric($amountRaw) ? (float) $amountRaw : null;
             $saveManualProfileRecords = isset($_POST['save_profile_records']);
             $manualAgreementNumber = trim((string) ($_POST['agreement_number_manual'] ?? ''));
@@ -937,10 +1064,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $manualStmt->execute(['id'=>$reportId,'uid'=>$dbUser['id']]);
             $manualReport = $manualStmt->fetch();
             if ($manualReport === false) throw new RuntimeException('El informe manual ya no permite modificar sus documentos.');
-            $reportPdf = uploadPdf($_FILES['report_pdf'] ?? [], 'reports/manuales');
-            $agreementPdf = uploadPdf($_FILES['agreement_pdf'] ?? [], 'agreements/' . $dbUser['run']);
-            $decreePdf = uploadPdf($_FILES['decree_pdf'] ?? [], 'decrees/' . $dbUser['run']);
-            $boletaPdf = uploadPdf($_FILES['boleta_pdf'] ?? [], 'reports/boletas');
+            $manualUploadErrors = [];
+            $safeManualUpload = static function (array $file, string $directory, string $label) use (&$manualUploadErrors): ?array {
+                try {
+                    if ((int) ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK
+                        && file_get_contents((string) $file['tmp_name'], false, null, 0, 5) !== '%PDF-') {
+                        throw new RuntimeException('El archivo no tiene un formato PDF válido.');
+                    }
+                    return uploadPdf($file, $directory . '/' . bin2hex(random_bytes(8)));
+                } catch (Throwable $uploadError) {
+                    $manualUploadErrors[] = $label . ': ' . $uploadError->getMessage();
+                    return null;
+                }
+            };
+            $reportPdf = $safeManualUpload($_FILES['report_pdf'] ?? [], 'reports/manuales', 'Informe');
+            $agreementPdf = $safeManualUpload($_FILES['agreement_pdf'] ?? [], 'agreements/' . $dbUser['run'], 'Convenio');
+            $decreePdf = $safeManualUpload($_FILES['decree_pdf'] ?? [], 'decrees/' . $dbUser['run'], 'Decreto');
+            $boletaPdf = $safeManualUpload($_FILES['boleta_pdf'] ?? [], 'reports/boletas', 'Boleta');
             $existingManualFilesStmt = $pdo->prepare("SELECT file_type, COUNT(*) AS total FROM monthly_report_files
                                                        WHERE report_id=:id AND file_type IN ('RESPALDO','CONVENIO_FIRMADO','DECRETO','BOLETA')
                                                        GROUP BY file_type");
@@ -948,6 +1088,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $existingManualFileTypes = [];
             foreach ($existingManualFilesStmt->fetchAll() as $existingManualFile) {
                 $existingManualFileTypes[(string) $existingManualFile['file_type']] = (int) $existingManualFile['total'] > 0;
+            }
+            $manualPostSaveError = $manualUploadErrors !== []
+                ? 'Se guardaron los campos y archivos válidos. Revisa estos archivos: ' . implode(' ', $manualUploadErrors)
+                : '';
+            if (strlen($number) > 80) {
+                $manualPostSaveError .= ' El número de boleta supera el largo permitido.';
+                $number = (string) ($manualReport['boleta_number'] ?? '');
+            }
+            if ($date !== '' && (DateTimeImmutable::createFromFormat('!Y-m-d', $date) ?: new DateTimeImmutable('1900-01-01'))->format('Y-m-d') !== $date) {
+                $manualPostSaveError .= ' La fecha de boleta no es válida.';
+                $date = (string) ($manualReport['boleta_date'] ?? '');
+            }
+            if ($amountRaw !== '' && ($amount === null || !is_finite($amount) || $amount <= 0 || $amount > 999999999999.99)) {
+                $manualPostSaveError .= ' El valor líquido de la boleta no es válido.';
+                $amount = $manualReport['boleta_amount'] !== null ? (float) $manualReport['boleta_amount'] : null;
             }
             if (!$saveManualDraftOnly) {
                 $missingManualDocuments = [];
@@ -959,11 +1114,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($agreementPdf === null && !($existingManualFileTypes['CONVENIO_FIRMADO'] ?? false)) $missingManualDocuments[] = 'PDF del convenio';
                 if ($boletaPdf === null && !($existingManualFileTypes['BOLETA'] ?? false)) $missingManualDocuments[] = 'PDF de la boleta';
                 if ($missingManualDocuments !== []) {
-                    throw new RuntimeException('Completa los documentos y antecedentes pendientes: ' . implode(', ', $missingManualDocuments) . '.');
+                    $pendingMessage = 'El borrador conserva los datos y documentos válidos. Completa los antecedentes pendientes: ' . implode(', ', $missingManualDocuments) . '.';
+                    $manualPostSaveError = trim($manualPostSaveError . ' ' . $pendingMessage);
                 }
             }
             $pdo->beginTransaction();
             try {
+                $lock = $pdo->prepare("SELECT status FROM monthly_reports WHERE id=:id AND honorario_user_id=:uid AND source_type='MANUAL' FOR UPDATE");
+                $lock->execute(['id'=>$reportId,'uid'=>$dbUser['id']]);
+                if (!in_array((string) $lock->fetchColumn(), ['BORRADOR','RECHAZADO'], true)) {
+                    throw new RuntimeException('El informe ya fue enviado y no admite modificaciones.');
+                }
                 $pdo->prepare('UPDATE monthly_reports SET boleta_number=:number,boleta_date=:date,boleta_amount=:amount WHERE id=:id AND honorario_user_id=:uid')
                     ->execute(['number'=>$number !== '' ? $number : null,'date'=>$date !== '' ? $date : null,'amount'=>$amount,'id'=>$reportId,'uid'=>$dbUser['id']]);
                 $manualUploads = [
@@ -986,19 +1147,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'size' => (int) ($_FILES[$manualUpload['input']]['size'] ?? 0),
                     ]);
                 }
+                $pdo->commit();
                 if ($saveManualProfileRecords) {
                     $manualDecreeNumber = trim((string) ($manualReport['decree_number_text'] ?? ''));
                     if ($manualAgreementNumber === '' || $manualAgreementDate === '' || $manualInstallmentsTotal < 1 || $manualDecreeNumber === '' || $manualDecreeDate === '') {
-                        throw new RuntimeException('Completa número y fecha del convenio, total de cuotas, número y fecha del decreto para guardarlos en tu perfil.');
+                        $manualPostSaveError = trim($manualPostSaveError . ' Los datos y documentos válidos se guardaron. Para guardar convenio y decreto en tu perfil completa número y fecha del convenio, total de cuotas, número y fecha del decreto.');
                     }
+                    if ($manualPostSaveError === '') {
+                    $pdo->beginTransaction();
                     $profileFilesStmt = $pdo->prepare("SELECT file_type, original_name, stored_path FROM monthly_report_files
                                                        WHERE report_id=:id AND file_type IN ('CONVENIO_FIRMADO','DECRETO')");
                     $profileFilesStmt->execute(['id' => $reportId]);
                     $profileFiles = [];
                     foreach ($profileFilesStmt->fetchAll() as $profileFile) $profileFiles[(string) $profileFile['file_type']] = $profileFile;
                     if (!isset($profileFiles['CONVENIO_FIRMADO'], $profileFiles['DECRETO'])) {
-                        throw new RuntimeException('Adjunta el convenio y el decreto antes de guardarlos en tu perfil.');
-                    }
+                        $manualPostSaveError = 'Los antecedentes se guardaron como borrador. Adjunta el convenio y el decreto antes de guardarlos en tu perfil.';
+                    } else {
                     $decreeInsert = $pdo->prepare('INSERT INTO decrees (honorario_user_id,decree_number,decree_date,pdf_original_name,pdf_path,created_by_user_id)
                                                    VALUES (:uid,:number,:date,:name,:path,:actor)
                                                    ON DUPLICATE KEY UPDATE decree_date=VALUES(decree_date),pdf_original_name=VALUES(pdf_original_name),pdf_path=VALUES(pdf_path)');
@@ -1020,11 +1184,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'decree' => $profileDecreeId, 'name' => $profileFiles['CONVENIO_FIRMADO']['original_name'],
                         'path' => $profileFiles['CONVENIO_FIRMADO']['stored_path'], 'actor' => $dbUser['id'],
                     ]);
+                    }
+                    $pdo->commit();
+                    }
                 }
-                $pdo->commit();
             } catch (Throwable $manualBoletaError) {
                 if ($pdo->inTransaction()) $pdo->rollBack();
                 throw $manualBoletaError;
+            }
+            if ($manualPostSaveError !== '') {
+                $wizardStep = 2;
+                throw new RuntimeException($manualPostSaveError);
             }
             if ($saveManualDraftOnly) {
                 redirectTo('informe_mensual.php?report_id=' . $reportId . '&step=2&notice=draft_saved#reportWizard');
@@ -1048,6 +1218,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($boletaRequirement === false) {
                 throw new RuntimeException('Informe no encontrado para enviar a firma.');
             }
+            if ((string) ($boletaRequirement['source_type'] ?? '') === 'MANUAL') {
+                throw new RuntimeException('Los informes manuales ya vienen firmados. Utiliza la opción Enviar al director.');
+            }
             if ((string) ($boletaRequirement['source_type'] ?? '') === 'CONVENIO' && (int) ($boletaRequirement['activities_count'] ?? 0) < 1) {
                 throw new RuntimeException('Debes completar las actividades del informe antes de enviarlo a firma.');
             }
@@ -1056,11 +1229,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (trim((string) ($boletaRequirement['boleta_date'] ?? '')) === '') $missingBoletaData[] = 'fecha de boleta';
             if ((float) ($boletaRequirement['boleta_amount'] ?? 0) <= 0) $missingBoletaData[] = 'valor líquido de la boleta';
             if ((int) ($boletaRequirement['has_boleta_pdf'] ?? 0) !== 1) $missingBoletaData[] = 'archivo PDF de la boleta';
-            if ((string) ($boletaRequirement['source_type'] ?? '') === 'MANUAL') {
-                if ((int) ($boletaRequirement['has_report_pdf'] ?? 0) !== 1) $missingBoletaData[] = 'PDF del informe';
-                if ((int) ($boletaRequirement['has_decree_pdf'] ?? 0) !== 1) $missingBoletaData[] = 'PDF del decreto';
-                if ((int) ($boletaRequirement['has_agreement_pdf'] ?? 0) !== 1) $missingBoletaData[] = 'PDF del convenio';
-            }
             if ($missingBoletaData !== []) {
                 throw new RuntimeException('Antes de firmar debes completar: ' . implode(', ', $missingBoletaData) . '. Guarda nuevamente el informe y luego intenta firmar.');
             }
@@ -1248,6 +1416,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                          AND f.report_id = :rid
                                          AND f.file_type = \'RESPALDO\'
                                          AND r.honorario_user_id = :uid
+                                         AND r.status IN (\'BORRADOR\', \'RECHAZADO\')
+                                         AND NOT EXISTS(SELECT 1 FROM signature_requests sr WHERE sr.report_id = r.id AND sr.status = \'PENDIENTE\')
                                        LIMIT 1');
             $fileStmt->execute(['fid' => $fileId, 'rid' => $reportId, 'uid' => $dbUser['id']]);
             $pdfToDelete = $fileStmt->fetch();
@@ -1265,7 +1435,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $resolvedPath = realpath($absolutePath);
 
             $pdo->prepare('DELETE FROM monthly_report_files WHERE id = :id')->execute(['id' => $fileId]);
+            $historicalReference = $pdo->prepare('SELECT 1 FROM monthly_report_file_history WHERE stored_path=:path LIMIT 1');
+            $historicalReference->execute(['path'=>$storedPath]);
             if (
+                $historicalReference->fetchColumn() === false
+                &&
                 $uploadsRoot !== false
                 && $resolvedPath !== false
                 && str_starts_with($resolvedPath, $uploadsRoot . DIRECTORY_SEPARATOR)
@@ -1278,7 +1452,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'upload_pdf') {
             $reportId = (int) ($_POST['report_id'] ?? 0);
 
-            $reportStmt = $pdo->prepare('SELECT id FROM monthly_reports WHERE id = :id AND honorario_user_id = :uid LIMIT 1');
+            $reportStmt = $pdo->prepare('SELECT id FROM monthly_reports WHERE id = :id AND honorario_user_id = :uid AND status IN (\'BORRADOR\', \'RECHAZADO\') AND NOT EXISTS(SELECT 1 FROM signature_requests sr WHERE sr.report_id = monthly_reports.id AND sr.status = \'PENDIENTE\') LIMIT 1');
             $reportStmt->execute(['id' => $reportId, 'uid' => $dbUser['id']]);
             if ($reportStmt->fetch() === false) {
                 throw new RuntimeException('Informe no encontrado para adjuntar PDF.');
@@ -1307,11 +1481,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException('Accion no valida.');
         }
     } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
         $error = $e->getMessage();
         if ($action === 'create_report') {
             $showCreateForm = true;
             $selectedCreateSource = $sourceType ?? $selectedCreateSource;
-        } elseif ($action === 'save_activities') {
+        } elseif ($action === 'save_activities' || $action === 'save_manual_boleta') {
             $wizardStep = 2;
         } elseif ($action === 'send_signature_request') {
             $wizardStep = 4;
@@ -1387,6 +1562,34 @@ if (count($reports) > 0) {
         }
     }
 }
+$certificateFilesByReport = [];
+$sgdSubmissionsByReport = [];
+if (count($reports) > 0) {
+    $certificateFileStmt = $pdo->prepare("SELECT f.id, f.report_id, f.original_name, f.stored_path
+                                          FROM monthly_report_files f
+                                          INNER JOIN monthly_reports r ON r.id=f.report_id
+                                          WHERE r.honorario_user_id=:uid AND f.file_type='CERTIFICADO'
+                                          ORDER BY f.id DESC");
+    $certificateFileStmt->execute(['uid' => $dbUser['id']]);
+    foreach ($certificateFileStmt->fetchAll() as $certificateFileRow) {
+        $reportKey = (int) $certificateFileRow['report_id'];
+        if (!isset($certificateFilesByReport[$reportKey])) $certificateFilesByReport[$reportKey] = $certificateFileRow;
+    }
+    if ($sgdStorageReady) {
+        $sgdSubmissionStmt = $pdo->prepare('SELECT s.* FROM certificate_sgd_submissions s
+                                            INNER JOIN monthly_reports r ON r.id=s.report_id
+                                            WHERE r.honorario_user_id=:uid ORDER BY s.version DESC,s.id DESC');
+        $sgdSubmissionStmt->execute(['uid' => $dbUser['id']]);
+        foreach ($sgdSubmissionStmt->fetchAll() as $sgdSubmissionRow) {
+            $reportKey = (int) $sgdSubmissionRow['report_id'];
+            $currentCertificateId = (int) ($certificateFilesByReport[$reportKey]['id'] ?? 0);
+            if ($currentCertificateId > 0 && !isset($sgdSubmissionsByReport[$reportKey])
+                && (int) ($sgdSubmissionRow['certificate_file_id'] ?? 0) === $currentCertificateId) {
+                $sgdSubmissionsByReport[$reportKey] = $sgdSubmissionRow;
+            }
+        }
+    }
+}
 $manualDocumentFilesByReport = [];
 if (count($reports) > 0) {
     $manualDocumentStmt = $pdo->prepare("SELECT f.id, f.report_id, f.file_type, f.original_name, f.stored_path
@@ -1426,8 +1629,11 @@ if ($selectedReportId > 0 && isset($reportsById[$selectedReportId])) {
             !$selectedHasDirectorSignature
             && !$selectedHasPendingSignature
             && !$selectedHasEmployeeSignature
-            && $selectedStatus !== 'ENVIADO'
+            && !in_array($selectedStatus, ['ENVIADO','SGD_PENDIENTE','ENVIADO_SGD'], true)
         );
+}
+if (in_array((string)($reportsById[$selectedReportId]['status'] ?? ''), ['SGD_PENDIENTE','ENVIADO_SGD'], true)) {
+    $selectedReportId = 0;
 }
 
 $activityRows = [];
@@ -1480,6 +1686,8 @@ function statusBadge(string $s): string
     $map = [
         'BORRADOR'  => ['bg' => '#f1f5f9', 'color' => '#475569', 'label' => 'Borrador'],
         'ENVIADO'   => ['bg' => '#eff6ff', 'color' => '#1d4ed8', 'label' => 'Enviado'],
+        'SGD_PENDIENTE' => ['bg' => '#fffbeb', 'color' => '#b45309', 'label' => 'Envío pendiente al SGD'],
+        'ENVIADO_SGD' => ['bg' => '#eff6ff', 'color' => '#1d4ed8', 'label' => 'Enviado al SGD'],
         'OBSERVADO' => ['bg' => '#fffbeb', 'color' => '#b45309', 'label' => 'Observado'],
         'APROBADO'  => ['bg' => '#f0fdf4', 'color' => '#15803d', 'label' => 'Finalizado'],
         'APROBADO_PAGO' => ['bg' => '#dcfce7', 'color' => '#166534', 'label' => 'Aprobado para pago'],
@@ -2438,6 +2646,7 @@ function statusBadge(string $s): string
             </header>
 
             <main class="page">
+                <?php require __DIR__ . '/src/municipal_brand.php'; ?>
 
                 <div class="page-header">
                     <div>
@@ -2487,7 +2696,7 @@ function statusBadge(string $s): string
                     </div>
                     <div class="report-wizard-step">
                         <span class="report-wizard-number">4</span>
-                        <span class="report-wizard-label"><strong>Firmar y enviar</strong><small>Envío al director</small></span>
+                        <span class="report-wizard-label"><strong id="createWizardStepFourTitle">Firmar y enviar</strong><small id="createWizardStepFourSubtitle">Envío al director</small></span>
                     </div>
                 </div>
                 <form method="post" enctype="multipart/form-data" id="reportForm">
@@ -2796,7 +3005,7 @@ function statusBadge(string $s): string
                     </a>
                     <a class="report-wizard-step<?php echo $wizardStep === 4 ? ' is-active' : ''; ?>" href="?report_id=<?php echo (int) $selectedReportId; ?>&amp;step=4#reportWizard">
                         <span class="report-wizard-number">4</span>
-                        <span class="report-wizard-label"><strong>Firmar y enviar</strong><small>Enviar enlace de firma</small></span>
+                        <span class="report-wizard-label"><strong><?php echo $selectedIsConvenio ? 'Firmar y enviar' : 'Enviar al director'; ?></strong><small><?php echo $selectedIsConvenio ? 'Enviar enlace de firma' : 'El informe ya está firmado'; ?></small></span>
                     </a>
                 </div>
 
@@ -2887,10 +3096,10 @@ function statusBadge(string $s): string
                     <p class="form-section-title">Adjuntar documentos</p>
                     <div class="field-group field-group-4">
                         <div class="field">
-                            <label>Informe (PDF)</label>
+                            <label>Informe firmado (PDF)</label>
                             <?php if ($selectedReportPdf !== null): ?><small>Actual: <?php echo htmlspecialchars((string) $selectedReportPdf['original_name'], ENT_QUOTES, 'UTF-8'); ?></small><?php endif; ?>
                             <input type="file" name="report_pdf" accept="application/pdf">
-                            <small><?php echo $selectedReportPdf !== null ? 'Selecciona otro PDF solo para reemplazarlo.' : 'Documento obligatorio.'; ?></small>
+                            <small><?php echo $selectedReportPdf !== null ? 'Selecciona otro PDF solo para reemplazarlo.' : 'Adjunta el informe que ya contiene la firma del prestador.'; ?></small>
                         </div>
                         <div class="field">
                             <label>Decreto (PDF)</label>
@@ -2927,26 +3136,27 @@ function statusBadge(string $s): string
                             <input type="number" min="1" step="1" name="boleta_amount" value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_amount'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" placeholder="Ej: 805125">
                         </div>
                     </div>
+                    <?php $restoreManualProfileFields = $error !== '' && ($_POST['action'] ?? '') === 'save_manual_boleta' && isset($_POST['save_profile_records']); ?>
                     <div class="manual-profile-option">
                         <label>
-                            <input type="checkbox" name="save_profile_records" id="saveManualProfileRecordsStep2">
+                            <input type="checkbox" name="save_profile_records" id="saveManualProfileRecordsStep2" <?php echo $restoreManualProfileFields ? 'checked' : ''; ?>>
                             Guardar convenio y decreto en mi perfil
                         </label>
                         <p class="form-footer-note">Permite reutilizar estos documentos en futuros informes.</p>
                     </div>
-                    <div id="manualProfileFieldsStep2" style="display:none;margin-top:14px;">
+                    <div id="manualProfileFieldsStep2" style="display:<?php echo $restoreManualProfileFields ? 'block' : 'none'; ?>;margin-top:14px;">
                         <div class="field-group field-group-4">
-                            <div class="field"><label>N° convenio</label><input name="agreement_number_manual" placeholder="Ej: CONV-2026-014"></div>
-                            <div class="field"><label>Fecha convenio</label><input type="date" name="agreement_date_manual"></div>
-                            <div class="field"><label>Total de cuotas</label><input type="number" min="1" name="installments_total_manual"></div>
-                            <div class="field"><label>Fecha decreto</label><input type="date" name="decree_date_manual" value="<?php echo htmlspecialchars((string) ($selectedReport['decree_date'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"></div>
+                            <div class="field"><label>N° convenio</label><input name="agreement_number_manual" placeholder="Ej: CONV-2026-014" value="<?php echo htmlspecialchars($restoreManualProfileFields ? (string) ($_POST['agreement_number_manual'] ?? '') : '', ENT_QUOTES, 'UTF-8'); ?>"></div>
+                            <div class="field"><label>Fecha convenio</label><input type="date" name="agreement_date_manual" value="<?php echo htmlspecialchars($restoreManualProfileFields ? (string) ($_POST['agreement_date_manual'] ?? '') : '', ENT_QUOTES, 'UTF-8'); ?>"></div>
+                            <div class="field"><label>Total de cuotas</label><input type="number" min="1" name="installments_total_manual" value="<?php echo htmlspecialchars($restoreManualProfileFields ? (string) ($_POST['installments_total_manual'] ?? '') : '', ENT_QUOTES, 'UTF-8'); ?>"></div>
+                            <div class="field"><label>Fecha decreto</label><input type="date" name="decree_date_manual" value="<?php echo htmlspecialchars((string) ($restoreManualProfileFields ? ($_POST['decree_date_manual'] ?? '') : ($selectedReport['decree_date'] ?? '')), ENT_QUOTES, 'UTF-8'); ?>"></div>
                         </div>
                     </div>
                     <div class="form-footer" style="align-items:center;">
                         <button class="btn btn-ghost" type="submit" name="wizard_submit" value="save" formnovalidate>Guardar</button>
                         <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
                             <a class="btn btn-ghost" href="dashboard.php" title="Volver a la portada">Cerrar</a>
-                            <button class="btn" type="submit" name="wizard_submit" value="continue">Continuar</button>
+                            <button class="btn" type="submit" name="wizard_submit" value="continue" formnovalidate>Continuar</button>
                         </div>
                     </div>
                 </form>
@@ -2970,7 +3180,7 @@ function statusBadge(string $s): string
                                 <?php if ($selectedIsConvenio): ?>
                                     <li><span class="wizard-check-icon<?php echo $selectedActivitiesComplete ? '' : ' is-missing'; ?>"><?php echo $selectedActivitiesComplete ? '✓' : '!'; ?></span><span><?php echo $selectedActivitiesComplete ? 'Todas las actividades están completas.' : 'Faltan actividades por completar.'; ?></span></li>
                                 <?php else: ?>
-                                    <li><span class="wizard-check-icon<?php echo $selectedReportPdf !== null ? '' : ' is-missing'; ?>"><?php echo $selectedReportPdf !== null ? '✓' : '!'; ?></span><span>Archivo PDF del informe manual.</span></li>
+                                    <li><span class="wizard-check-icon<?php echo $selectedReportPdf !== null ? '' : ' is-missing'; ?>"><?php echo $selectedReportPdf !== null ? '✓' : '!'; ?></span><span>Archivo PDF del informe manual firmado.</span></li>
                                     <li><span class="wizard-check-icon<?php echo $selectedManualDecreeFile !== null ? '' : ' is-missing'; ?>"><?php echo $selectedManualDecreeFile !== null ? '✓' : '!'; ?></span><span>Archivo PDF del decreto.</span></li>
                                     <li><span class="wizard-check-icon<?php echo $selectedManualAgreementFile !== null ? '' : ' is-missing'; ?>"><?php echo $selectedManualAgreementFile !== null ? '✓' : '!'; ?></span><span>Archivo PDF del convenio.</span></li>
                                 <?php endif; ?>
@@ -3009,19 +3219,25 @@ function statusBadge(string $s): string
                 <?php else: ?>
                     <?php if ($selectedReadyForReview): ?>
                         <div class="wizard-sign-panel">
-                            <h3>Informe listo para firmar</h3>
-                            <p>Al continuar, recibirás en tu correo un enlace personal para firmar el informe. Después de tu firma se enviará automáticamente al buzón del director correspondiente.</p>
-                            <form method="post" data-signature-request-form data-missing-boleta="">
-                                <input type="hidden" name="action" value="send_signature_request">
-                                <input type="hidden" name="report_id" value="<?php echo (int) $selectedReportId; ?>">
-                                <input type="hidden" name="file_id" value="<?php echo $selectedIsConvenio ? 0 : (int) ($selectedReportPdf['id'] ?? 0); ?>">
-                                <?php if ($selectedIsConvenio): ?><input type="hidden" name="prepare_convenio_pdf" value="1"><?php endif; ?>
-                                <button class="btn" type="submit">Firmar</button>
-                            </form>
+                            <?php if ($selectedIsConvenio): ?>
+                                <h3>Informe listo para firmar</h3>
+                                <p>Al continuar, recibirás en tu correo un enlace personal para firmar el informe. Después de tu firma se enviará automáticamente al buzón del director correspondiente.</p>
+                                <form method="post" data-signature-request-form data-missing-boleta="">
+                                    <input type="hidden" name="action" value="send_signature_request">
+                                    <input type="hidden" name="report_id" value="<?php echo (int) $selectedReportId; ?>">
+                                    <input type="hidden" name="file_id" value="0">
+                                    <input type="hidden" name="prepare_convenio_pdf" value="1">
+                                    <button class="btn" type="submit">Firmar</button>
+                                </form>
+                            <?php else: ?>
+                                <h3>Informe firmado listo para enviar</h3>
+                                <p>El PDF del informe manual ya está firmado por el prestador. Elige el buzón autorizado del SGD para enviarlo directamente a revisión y firma del director.</p>
+                                <button class="btn" type="button" data-sgd-send="<?php echo (int)$selectedReportId; ?>" data-sgd-kind="manual">Enviar al director</button>
+                            <?php endif; ?>
                         </div>
                         <div class="form-footer"><a class="btn btn-ghost" href="?report_id=<?php echo (int) $selectedReportId; ?>&amp;step=3#reportWizard">Volver a revisión</a></div>
                     <?php else: ?>
-                        <div class="alert alert-err">El informe aún tiene información pendiente. Completa las actividades y los antecedentes de la boleta antes de enviarlo a firma.</div>
+                        <div class="alert alert-err">El informe aún tiene información pendiente. Completa <?php echo $selectedIsConvenio ? 'las actividades y los antecedentes de la boleta antes de enviarlo a firma' : 'los documentos y antecedentes antes de enviarlo al director'; ?>.</div>
                         <div class="form-footer"><a class="btn" href="?report_id=<?php echo (int) $selectedReportId; ?>&amp;step=2#reportWizard">Completar información</a></div>
                     <?php endif; ?>
                 <?php endif; ?>
@@ -3039,7 +3255,7 @@ function statusBadge(string $s): string
             <div class="card-body" style="padding-bottom: 0;">
                 <div class="options-note">
                     <p><strong>Informes de convenio.</strong> Selecciona el informe para completar una actividad por cada funcion del convenio.</p>
-                    <p><strong>Informes manuales.</strong> Solo debes adjuntar el PDF del informe final.</p>
+                    <p><strong>Informes manuales.</strong> Debes adjuntar el PDF del informe ya firmado; se enviará al director mediante el SGD.</p>
                 </div>
             </div>
             <div class="table-wrap">
@@ -3063,8 +3279,13 @@ function statusBadge(string $s): string
                             $hasActivities = (int) ($r['activities_count'] ?? 0) > 0;
                             $functionsForAgreement = $agreementFunctionsMap[$agreementId] ?? [];
                             $uploadedReportPdf = $pdfFilesByReport[$reportId] ?? null;
+                            $certificateFile = $certificateFilesByReport[$reportId] ?? null;
+                            $certificateSgdSubmission = $sgdSubmissionsByReport[$reportId] ?? null;
+                            $certificateInSgd = $certificateSgdSubmission !== null
+                                && trim((string) ($certificateSgdSubmission['sgd_document_id'] ?? '')) !== '';
                             $isSignedReportPdf = $uploadedReportPdf !== null && (int) ($uploadedReportPdf['is_signed'] ?? 0) === 1;
                             $isPendingEmployeeSignature = $uploadedReportPdf !== null && (int) ($uploadedReportPdf['is_pending_signature'] ?? 0) === 1;
+                            $isSentToDirector = (string) ($r['status'] ?? '') === 'ENVIADO';
                             $hasDirectorSignature = in_array((string) ($r['status'] ?? ''), ['APROBADO','APROBADO_PAGO'], true)
                                 || trim((string) ($r['director_signed_at'] ?? '')) !== '';
                             $isFinalizedReport = $hasDirectorSignature;
@@ -3082,7 +3303,7 @@ function statusBadge(string $s): string
                                     !$isPendingEmployeeSignature
                                     && !$isSignedReportPdf
                                     && !$hasDirectorSignature
-                                    && (string) ($r['status'] ?? '') !== 'ENVIADO'
+                                    && !in_array((string) ($r['status'] ?? ''), ['ENVIADO','SGD_PENDIENTE','ENVIADO_SGD'], true)
                                 );
                         ?>
                         <tr>
@@ -3131,6 +3352,14 @@ function statusBadge(string $s): string
                                             <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver informe</button>
                                             <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=CERTIFICATE&amp;report_id=<?php echo $reportId; ?>">Ver certificado</button>
                                             <button class="btn btn-ghost btn-sm" type="button" data-print-bundle="<?php echo $reportId; ?>" title="Unir e imprimir expediente" aria-label="Unir e imprimir informe, boleta, certificado, decreto y convenio">🖨</button>
+                                            <?php if ($certificateFile !== null && sgdIsConfigured() && $sgdStorageReady): ?>
+                                                <?php if ($certificateInSgd): ?>
+                                                    <span class="btn btn-muted btn-sm">Por recibir en SGD · Firma solicitada</span>
+                                                    <button class="btn btn-ghost btn-sm" type="button" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
+                                                <?php else: ?>
+                                                    <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button>
+                                                <?php endif; ?>
+                                            <?php endif; ?>
                                         </div>
                                         <?php elseif ($isSignedReportPdf && $uploadedReportPdf !== null): ?>
                                         <h4>Enviado a Firma (Director(a))</h4>
@@ -3146,10 +3375,22 @@ function statusBadge(string $s): string
                                     </div>
                                     <?php endif; ?>
 
-                                    <?php if (!$isConvenio && !$canCompleteActivities): ?>
+                                    <?php if (!$isConvenio && in_array((string)$r['status'], ['SGD_PENDIENTE','ENVIADO_SGD'], true)): ?>
                                     <div class="action-box">
-                                        <h4><?php echo $isFinalizedReport ? 'Proceso de firmas finalizado' : ($isSignedReportPdf ? 'Enviado a Firma (Director(a))' : ($isPendingEmployeeSignature ? 'Enviado a Firma (Funcionario)' : 'Adjuntar informe en PDF')); ?></h4>
-                                        <?php if (!$isPendingEmployeeSignature && !$isSignedReportPdf && !$isFinalizedReport): ?>
+                                        <h4><?php echo $r['status'] === 'ENVIADO_SGD' ? 'Por recibir en SGD · Firma solicitada' : 'Envío al SGD pendiente de confirmación'; ?></h4>
+                                        <div class="uploaded-pdf-actions">
+                                            <?php if ($uploadedReportPdf !== null): ?><button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int)$uploadedReportPdf['id']; ?>">Ver informe</button><?php endif; ?>
+                                            <?php if ($r['status'] === 'ENVIADO_SGD'): ?>
+                                                <button class="btn btn-ghost btn-sm" type="button" data-sgd-kind="manual" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
+                                            <?php else: ?>
+                                                <button class="btn btn-sm" type="button" data-sgd-kind="manual" data-sgd-send="<?php echo $reportId; ?>">Reintentar envío a SGD</button>
+                                            <?php endif; ?>
+                                        </div>
+                                    </div>
+                                    <?php elseif (!$isConvenio && !$canCompleteActivities): ?>
+                                    <div class="action-box">
+                                        <h4><?php echo $isFinalizedReport ? 'Proceso de firmas finalizado' : ($isSentToDirector ? 'Enviado a Firma (Director(a))' : ($isPendingEmployeeSignature ? 'Enviado a Firma (Funcionario)' : 'Adjuntar informe firmado en PDF')); ?></h4>
+                                        <?php if (!$isPendingEmployeeSignature && !$isSignedReportPdf && !$isSentToDirector && !$isFinalizedReport): ?>
                                             <form method="post" enctype="multipart/form-data" class="manual-boleta-form" style="display:grid;grid-template-columns:1fr 1fr 1fr 1.4fr auto;gap:8px;margin-bottom:12px;align-items:end">
                                                 <input type="hidden" name="action" value="save_manual_boleta"><input type="hidden" name="report_id" value="<?php echo $reportId; ?>">
                                                 <label>N.º boleta<input name="boleta_number" value="<?php echo htmlspecialchars((string)($r['boleta_number'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"></label>
@@ -3165,11 +3406,22 @@ function statusBadge(string $s): string
                                                     <span class="uploaded-pdf-name"><?php echo htmlspecialchars((string) $uploadedReportPdf['original_name'], ENT_QUOTES, 'UTF-8'); ?></span>
                                                 </div>
                                                 <div class="uploaded-pdf-actions">
-                                                    <?php if ($isSignedReportPdf): ?>
+                                                    <?php if ($isSentToDirector): ?>
+                                                        <button class="btn btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver Informe</button>
+                                                        <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>" data-sgd-kind="manual">Enviar al SGD</button>
+                                                    <?php elseif ($isFinalizedReport || $isSignedReportPdf): ?>
                                                         <button class="btn btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver Informe</button>
                                                         <?php if ($isFinalizedReport): ?>
                                                             <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=CERTIFICATE&amp;report_id=<?php echo $reportId; ?>">Ver certificado</button>
                                                             <button class="btn btn-ghost btn-sm" type="button" data-print-bundle="<?php echo $reportId; ?>" title="Unir e imprimir expediente" aria-label="Unir e imprimir informe, boleta, certificado, decreto y convenio">🖨</button>
+                                                            <?php if ($certificateFile !== null && sgdIsConfigured() && $sgdStorageReady): ?>
+                                                                <?php if ($certificateInSgd): ?>
+                                                                    <span class="btn btn-muted btn-sm">Por recibir en SGD · Firma solicitada</span>
+                                                                    <button class="btn btn-ghost btn-sm" type="button" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
+                                                                <?php else: ?>
+                                                                    <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button>
+                                                                <?php endif; ?>
+                                                            <?php endif; ?>
                                                         <?php endif; ?>
                                                     <?php elseif ($isPendingEmployeeSignature): ?>
                                                         <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Vista previa</button>
@@ -3181,12 +3433,7 @@ function statusBadge(string $s): string
                                                             <button class="btn btn-sm btn-delete-pdf" type="submit">Borrar</button>
                                                         </form>
                                                         <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Vista previa</button>
-                                                        <form method="post" class="upload-inline" data-signature-request-form data-missing-boleta="<?php echo htmlspecialchars($missingBoletaMessage, ENT_QUOTES, 'UTF-8'); ?>">
-                                                            <input type="hidden" name="action" value="send_signature_request">
-                                                            <input type="hidden" name="report_id" value="<?php echo $reportId; ?>">
-                                                            <input type="hidden" name="file_id" value="<?php echo (int) $uploadedReportPdf['id']; ?>">
-                                                            <button class="btn btn-sm" type="submit">Firmar</button>
-                                                        </form>
+                                                        <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>" data-sgd-kind="manual">Enviar al director</button>
                                                     <?php endif; ?>
                                                 </div>
                                             </div>
@@ -3259,6 +3506,8 @@ function statusBadge(string $s): string
         const createReportButtonText = document.getElementById('createReportButtonText');
         const createWizardStepTwoTitle = document.getElementById('createWizardStepTwoTitle');
         const createWizardStepTwoSubtitle = document.getElementById('createWizardStepTwoSubtitle');
+        const createWizardStepFourTitle = document.getElementById('createWizardStepFourTitle');
+        const createWizardStepFourSubtitle = document.getElementById('createWizardStepFourSubtitle');
         const createReportNextStepNote = document.getElementById('createReportNextStepNote');
         const manualCreateBoletaFields = document.querySelectorAll('.manual-create-boleta-field');
         const manualPdfPanel = document.getElementById('manualPdfPanel');
@@ -3320,6 +3569,8 @@ function statusBadge(string $s): string
             if (createReportButtonText) createReportButtonText.textContent = 'Guardar y continuar';
             if (createWizardStepTwoTitle) createWizardStepTwoTitle.textContent = isManual ? 'Adjuntar documentos' : 'Actividades y boleta';
             if (createWizardStepTwoSubtitle) createWizardStepTwoSubtitle.textContent = isManual ? 'Informe, decreto, convenio y boleta' : 'Funciones y respaldo';
+            if (createWizardStepFourTitle) createWizardStepFourTitle.textContent = isManual ? 'Enviar al director' : 'Firmar y enviar';
+            if (createWizardStepFourSubtitle) createWizardStepFourSubtitle.textContent = isManual ? 'El informe ya está firmado' : 'Envío al director';
             if (createReportNextStepNote) {
                 createReportNextStepNote.lastChild.textContent = isManual
                     ? ' El informe se guardará como borrador. Los cuatro documentos se adjuntan en la etapa siguiente.'
@@ -3603,6 +3854,7 @@ function statusBadge(string $s): string
                 });
             });
 
+
             document.querySelectorAll('[data-send-signature-report]').forEach(function (button) {
                 button.addEventListener('click', function () {
                     if (!previewSignForm || !previewSignReportId) return;
@@ -3649,6 +3901,133 @@ function statusBadge(string $s): string
                         if (typeof window.Swal !== 'undefined') window.Swal.fire({title:'Expediente incompleto',text:message,icon:'warning',confirmButtonText:'Entendido',confirmButtonColor:'#086374'});
                         else window.alert(message);
                     }
+                });
+            });
+
+            const sgdBusyButtons = new WeakSet();
+            const readJsonResponse = async function (response) {
+                let payload = {};
+                try { payload = await response.json(); } catch (ignore) {}
+                if (!response.ok || payload.ok === false) {
+                    throw new Error(payload.message || ('El servidor respondió HTTP ' + response.status + '.'));
+                }
+                return payload;
+            };
+
+            document.querySelectorAll('[data-sgd-send]').forEach(function (button) {
+                button.addEventListener('click', async function () {
+                    if (sgdBusyButtons.has(button)) return;
+                    sgdBusyButtons.add(button);
+                    button.disabled = true;
+                    const reportId = button.dataset.sgdSend || '';
+                    const isManualSgd = button.dataset.sgdKind === 'manual';
+                    try {
+                        if (typeof window.Swal !== 'undefined') window.Swal.fire({title:'Consultando destinos autorizados',allowOutsideClick:false,allowEscapeKey:false,showConfirmButton:false,didOpen:function(){window.Swal.showLoading();}});
+                        const catalog = await readJsonResponse(await fetch('informe_mensual.php?action=sgd_catalog&report_id=' + encodeURIComponent(reportId) + (isManualSgd ? '&kind=manual' : ''), {headers:{'Accept':'application/json'}}));
+                        if (!Array.isArray(catalog.destinos) || catalog.destinos.length === 0) throw new Error('El SGD no devolvió destinos autorizados para esta integración.');
+
+                        const content = document.createElement('div');
+                        content.style.textAlign = 'left';
+                        const mailboxLabel = document.createElement('label');
+                        mailboxLabel.textContent = 'Buzón de destino';
+                        mailboxLabel.style.display = 'block';
+                        mailboxLabel.style.marginBottom = '12px';
+                        const mailboxSelect = document.createElement('select');
+                        mailboxSelect.className = 'swal2-select';
+                        mailboxSelect.style.width = '100%'; mailboxSelect.style.margin = '6px 0 0';
+                        mailboxLabel.appendChild(mailboxSelect);
+                        const typeLabel = document.createElement('label');
+                        typeLabel.textContent = 'Tipo de documento';
+                        typeLabel.style.display = 'block'; typeLabel.style.marginBottom = '12px';
+                        const typeSelect = document.createElement('select');
+                        typeSelect.className = 'swal2-select';
+                        typeSelect.style.width = '100%'; typeSelect.style.margin = '6px 0 0';
+                        typeLabel.appendChild(typeSelect);
+                        const matterLabel = document.createElement('label');
+                        matterLabel.textContent = 'Materia (opcional)'; matterLabel.style.display = 'block';
+                        const matterInput = document.createElement('input');
+                        matterInput.className = 'swal2-input'; matterInput.maxLength = 255;
+                        matterInput.style.width = '100%'; matterInput.style.margin = '6px 0 0';
+                        matterLabel.appendChild(matterInput);
+                        content.append(mailboxLabel, typeLabel, matterLabel);
+
+                        const uniqueMailboxes = new Map();
+                        catalog.destinos.forEach(function (item) { uniqueMailboxes.set(String(item.id_buzon), String(item.buzon)); });
+                        uniqueMailboxes.forEach(function (name, id) { mailboxSelect.add(new Option(name, id)); });
+                        const fillTypes = function () {
+                            typeSelect.innerHTML = '';
+                            catalog.destinos.filter(function (item) { return String(item.id_buzon) === mailboxSelect.value; })
+                                .forEach(function (item) { typeSelect.add(new Option(String(item.tipo_documento), String(item.id_tipo_documento))); });
+                        };
+                        mailboxSelect.addEventListener('change', fillTypes);
+                        if (catalog.envio) {
+                            mailboxSelect.value = String(catalog.envio.id_buzon || '');
+                            matterInput.value = String(catalog.envio.materia || '');
+                        }
+                        fillTypes();
+                        if (catalog.envio) typeSelect.value = String(catalog.envio.id_tipo_documento || '');
+                        const isRetry = !!catalog.envio;
+                        if (isRetry) {
+                            mailboxSelect.disabled = true; typeSelect.disabled = true; matterInput.disabled = true;
+                        }
+
+                        const result = await window.Swal.fire({
+                            title: isRetry ? 'Reintentar envío a firma en SGD' : (isManualSgd ? 'Enviar al director en SGD' : 'Enviar a firma en SGD'),
+                            text: isRetry ? 'Se reutilizarán exactamente la referencia, el PDF y los datos del intento anterior.' : 'Selecciona una combinación autorizada por el SGD.',
+                            html: content, icon: 'question', showCancelButton: true,
+                            confirmButtonText: isRetry ? 'Reintentar envío' : 'Enviar a firma', cancelButtonText: 'Cancelar',
+                            confirmButtonColor:'#086374', cancelButtonColor:'#64748b', reverseButtons:true,
+                            preConfirm: function () {
+                                if (!mailboxSelect.value || !typeSelect.value) return window.Swal.showValidationMessage('Selecciona el buzón y el tipo de documento.');
+                                return {id_buzon:mailboxSelect.value,id_tipo_documento:typeSelect.value,materia:matterInput.value.trim()};
+                            }
+                        });
+                        if (!result.isConfirmed) return;
+                        window.Swal.fire({title:isManualSgd ? 'Enviando informe al SGD' : 'Enviando certificado al SGD',text:'No cierres esta ventana. Se conservará una copia idéntica para cualquier reintento.',allowOutsideClick:false,allowEscapeKey:false,showConfirmButton:false,didOpen:function(){window.Swal.showLoading();}});
+                        const form = new FormData();
+                        form.set('action',isManualSgd ? 'send_manual_to_director' : 'send_certificate_sgd'); form.set('report_id',reportId);
+                        form.set('id_buzon',result.value.id_buzon); form.set('id_tipo_documento',result.value.id_tipo_documento); form.set('materia',result.value.materia);
+                        const sent = await readJsonResponse(await fetch('informe_mensual.php', {method:'POST',body:form,headers:{'Accept':'application/json'}}));
+                        await window.Swal.fire({title:'Solicitud registrada',text:(sent.message || 'Por recibir en SGD · Firma solicitada') + (sent.id_documento ? ' (ID SGD: ' + sent.id_documento + ')' : ''),icon:'success',confirmButtonText:'Aceptar',confirmButtonColor:'#086374'});
+                        if (isManualSgd) window.location.href = 'informe_mensual.php'; else window.location.reload();
+                    } catch (sgdError) {
+                        if (typeof window.Swal !== 'undefined') window.Swal.fire({title:'No fue posible enviar al SGD',text:sgdError.message || 'Revisa la configuración e inténtalo nuevamente.',icon:'error',confirmButtonText:'Entendido',confirmButtonColor:'#086374'});
+                        else window.alert(sgdError.message || 'No fue posible enviar al SGD.');
+                    } finally {
+                        sgdBusyButtons.delete(button); button.disabled = false;
+                    }
+                });
+            });
+
+            document.querySelectorAll('[data-sgd-status]').forEach(function (button) {
+                button.addEventListener('click', async function () {
+                    if (sgdBusyButtons.has(button)) return;
+                    sgdBusyButtons.add(button); button.disabled = true;
+                    try {
+                        if (typeof window.Swal !== 'undefined') window.Swal.fire({title:'Consultando estado en SGD',allowOutsideClick:false,allowEscapeKey:false,showConfirmButton:false,didOpen:function(){window.Swal.showLoading();}});
+                        const data = await readJsonResponse(await fetch('informe_mensual.php?action=sgd_status&report_id=' + encodeURIComponent(button.dataset.sgdStatus || '') + (button.dataset.sgdKind === 'manual' ? '&kind=manual' : ''), {headers:{'Accept':'application/json'}}));
+                        const content = document.createElement('div'); content.style.textAlign='left';
+                        const id = document.createElement('p'); id.textContent='ID SGD: ' + String(data.id_documento || ''); content.appendChild(id);
+                        const stage = document.createElement('p'); stage.append(document.createTextNode('Etapa de tramitación: '));
+                        const strong = document.createElement('strong'); strong.textContent = data.etapa || 'Sin etapa informada'; stage.appendChild(strong); content.appendChild(stage);
+                        const title = document.createElement('h4'); title.textContent='Estados por buzón'; content.appendChild(title);
+                        if (!Array.isArray(data.bandejas) || data.bandejas.length === 0) {
+                            const empty = document.createElement('p'); empty.textContent='El SGD no informó bandejas para este documento.'; content.appendChild(empty);
+                        } else {
+                            const list = document.createElement('ul');
+                            data.bandejas.forEach(function (item) {
+                                const row=document.createElement('li');
+                                const name=item.buzon || item.nombre_buzon || item.nombre || ('Buzón ' + (item.id_buzon || ''));
+                                const state=item.estado || item.etapa || item.status || 'Sin estado informado';
+                                row.textContent=String(name) + ': ' + String(state); list.appendChild(row);
+                            });
+                            content.appendChild(list);
+                        }
+                        await window.Swal.fire({title:'Estado del documento',html:content,icon:'info',confirmButtonText:'Cerrar',confirmButtonColor:'#086374'});
+                    } catch (sgdError) {
+                        if (typeof window.Swal !== 'undefined') window.Swal.fire({title:'No fue posible consultar el SGD',text:sgdError.message || 'Inténtalo nuevamente.',icon:'error',confirmButtonText:'Entendido',confirmButtonColor:'#086374'});
+                        else window.alert(sgdError.message || 'No fue posible consultar el SGD.');
+                    } finally { sgdBusyButtons.delete(button); button.disabled=false; }
                 });
             });
             if (closePdfPreviewModalButton) closePdfPreviewModalButton.addEventListener('click', closePdfPreview);

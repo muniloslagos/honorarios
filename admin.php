@@ -242,6 +242,7 @@ foreach ($users as $row) {
 
     </aside>
     <main class="content">
+        <?php require __DIR__ . '/src/municipal_brand.php'; ?>
         <header class="top">
             <div><h1>Panel de administración</h1><p class="muted">Gestiona usuarios, accesos y firmas del personal a honorarios.</p></div>
             <div><strong><?php echo htmlspecialchars($adminName, ENT_QUOTES, 'UTF-8'); ?></strong><br><span class="muted"><?php echo htmlspecialchars($adminRun, ENT_QUOTES, 'UTF-8'); ?></span></div>

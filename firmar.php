@@ -160,6 +160,7 @@ if ($personName === '' && $request !== false) $personName = (string) $request['f
 <body>
 <header class="header"><strong>Sistema de Honorarios</strong><span class="secure">Conexión segura · Enlace personal</span></header>
 <main class="page">
+    <?php require __DIR__ . '/src/municipal_brand.php'; ?>
 <?php if ($signed || ($request !== false && (string) $request['status'] === 'FIRMADO')): ?>
 <div class="invalid"><div class="notice success"><strong>Informe firmado y enviado correctamente.</strong></div><p>El informe ha sido firmado y se ha enviado a revisión y firma del director. Ya puede cerrar esta ventana.</p><button class="btn" type="button" id="closeSignedWindow">Cerrar Ventana</button><p id="closeWindowHelp" class="muted" style="display:none">Si el navegador no cierra la pestaña automáticamente, puede cerrarla manualmente.</p></div>
 <?php elseif (!$valid): ?>

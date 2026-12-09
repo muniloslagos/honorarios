@@ -87,6 +87,7 @@ $envExists = is_file(__DIR__ . '/.env');
 </head>
 <body>
     <main class="card">
+        <?php require __DIR__ . '/src/municipal_brand.php'; ?>
         <h1>Sistema de Administracion de Honorarios</h1>
         <p>Inicio de sesión con ClaveÚnica o con correo y clave.</p>
         <?php if (($_GET['notice'] ?? '') === 'claveunica_denied'): ?>

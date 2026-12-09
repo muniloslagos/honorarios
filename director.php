@@ -74,7 +74,7 @@ function directorReport(PDO $pdo, int $reportId, int $profileId): array
                            LEFT JOIN agreements a ON a.id=r.agreement_id
                            LEFT JOIN decrees ad ON ad.id=a.decree_id
                            LEFT JOIN decrees md ON md.honorario_user_id=r.honorario_user_id AND md.decree_number=r.decree_number_text
-                           WHERE r.id=:report
+                           WHERE r.id=:report AND r.status NOT IN ('SGD_PENDIENTE','ENVIADO_SGD')
                            ORDER BY f.id DESC,md.id DESC LIMIT 1");
     $stmt->execute(['profile'=>$profileId,'report'=>$reportId]);
     $row = $stmt->fetch();
@@ -173,6 +173,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($stmt->rowCount() !== 1) throw new RuntimeException('El informe ya no está pendiente de revisión.');
             $success = 'Informe rechazado y devuelto al honorario para su corrección.';
         } elseif ($action === 'sign') {
+            if ((string)$report['status'] !== 'ENVIADO') throw new RuntimeException('Este informe ya no está pendiente de firma en Honorarios.');
             $upload = $_FILES['prepared_pdf'] ?? [];
             $certificateUpload = $_FILES['prepared_certificate'] ?? [];
             if ((int) ($upload['error'] ?? -1) !== UPLOAD_ERR_OK) throw new RuntimeException('No se recibió el PDF preparado para firmar.');
@@ -374,6 +375,7 @@ textarea{width:100%;min-height:120px;padding:10px}
     <a class="box" href="logout.php">Cerrar sesión</a>
 </aside>
 <main class="main">
+    <?php require __DIR__ . '/src/municipal_brand.php'; ?>
     <h1>Informes</h1>
     <nav class="tabs" aria-label="Estado de los informes">
         <a class="tab <?=$view === 'pending' ? 'active' : ''?>" href="?view=pending<?=$selectedDirection > 0 ? '&amp;direction_id=' . $selectedDirection : ''?>">Pendientes</a>

@@ -838,6 +838,7 @@ if (count($agreements) > 0) {
             </header>
 
             <main class="page">
+                <?php require __DIR__ . '/src/municipal_brand.php'; ?>
                 <div class="page-header">
                     <h1 class="page-title">Convenios</h1>
                     <p class="page-subtitle">Registra tus convenios, funciones y documentos de respaldo en una sola vista clara para seguimiento mensual.</p>

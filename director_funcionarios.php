@@ -170,6 +170,7 @@ function reportStatusLabel(string $status): string
     <a class="nav" href="logout.php">Cerrar sesión</a>
 </aside>
 <main class="main">
+    <?php require __DIR__ . '/src/municipal_brand.php'; ?>
     <?php if($selectedStaff !== null): ?>
         <a class="btn light back" href="director_funcionarios.php?direction_id=<?=$selectedDirection?>">← Volver a funcionarios</a>
         <section class="card">

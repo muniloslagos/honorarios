@@ -426,6 +426,7 @@ $observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_
         </aside>
 
         <main class="content">
+            <?php require __DIR__ . '/src/municipal_brand.php'; ?>
             <header class="topbar">
                 <div>
                     <h1>Dashboard Ejecutivo Honorario</h1>

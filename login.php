@@ -51,6 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <body>
     <div class="wrap">
         <div class="card">
+            <?php require __DIR__ . '/src/municipal_brand.php'; ?>
             <h1>Iniciar sesión</h1>
             <p>Ingresa con tu correo y clave o con ClaveÚnica.</p>
             <?php if ($error !== ''): ?><div class="error"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>

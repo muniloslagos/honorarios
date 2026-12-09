@@ -96,7 +96,8 @@ $decrees = $list->fetchAll();
         <div class="content">
             <div class="wrap">
                 <div class="top">
-                    <h1>Decretos</h1>
+                        <?php require __DIR__ . '/src/municipal_brand.php'; ?>
+<h1>Decretos</h1>
                     <div>
                         <a class="btn btn-light" href="dashboard.php">Volver al dashboard</a>
                         <a class="btn" href="convenios.php">Ir a convenios</a>
