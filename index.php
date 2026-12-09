@@ -15,6 +15,7 @@ $envExists = is_file(__DIR__ . '/.env');
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Ingreso | Sistema Honorarios</title>
+    <link rel="stylesheet" href="assets/claveunica.css">
     <style>
         :root {
             --bg-1: #f5f8ff;
@@ -68,6 +69,7 @@ $envExists = is_file(__DIR__ . '/.env');
             text-decoration: none;
             display: inline-block;
         }
+        .login-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
         .foot {
             margin-top: 14px;
             font-size: 0.9rem;
@@ -87,6 +89,9 @@ $envExists = is_file(__DIR__ . '/.env');
     <main class="card">
         <h1>Sistema de Administracion de Honorarios</h1>
         <p>Inicio de sesion con ClaveUnica o con credenciales locales de desarrollo para trabajar en paralelo.</p>
+        <?php if (($_GET['notice'] ?? '') === 'claveunica_denied'): ?>
+            <div class="warn" role="alert">Acceso denegado. Tu RUN no tiene un perfil habilitado en Honorarios. Comunícate con el administrador del sistema. Se ha solicitado el cierre de tu sesión en ClaveÚnica.</div>
+        <?php endif; ?>
 
         <div class="roles">
             <div class="role"><strong>Administrador:</strong> habilitado para pruebas locales</div>
@@ -95,8 +100,15 @@ $envExists = is_file(__DIR__ . '/.env');
             <div class="role"><strong>Honorario:</strong> activo para login y dashboard</div>
         </div>
 
-        <a class="btn" href="login.php">Ingresar modo local</a>
-        <a class="btn" href="login.php?mode=claveunica" style="margin-left: 8px; background: linear-gradient(135deg, #0b7285, #2c7a7b);">Ingresar con ClaveUnica</a>
+        <div class="login-actions">
+            <a class="btn-cu btn-m rounded-none" href="login.php?mode=claveunica" aria-label="Iniciar sesión con ClaveÚnica">
+                <span class="cl-claveunica" aria-hidden="true"></span>
+                <span class="texto" aria-hidden="true">Iniciar sesión</span>
+            </a>
+            <?php if (isLocalAuthEnabled()): ?>
+                <a class="btn" href="login.php">Ingresar modo local</a>
+            <?php endif; ?>
+        </div>
 
         <?php if (!$envExists): ?>
             <div class="warn">No existe .env en este despliegue. El sistema cargo .env.example como respaldo. Crea .env en el servidor para definir credenciales reales y RUN autorizados.</div>

@@ -153,15 +153,24 @@ function authenticateLocalUser(string $username, string $password): ?array
     return null;
 }
 
-function loginUser(array $userInfo, string $role): void
+function loginUser(array $userInfo, string $role, string $authProvider = 'local'): void
 {
+    session_regenerate_id(true);
     $_SESSION['auth'] = [
         'role' => $role,
+        'auth_provider' => $authProvider,
         'name' => displayNameFromUserInfo($userInfo),
         'run' => extractRunFromUserInfo($userInfo),
         'user_info' => $userInfo,
         'logged_at' => date('c'),
     ];
+}
+
+function isClaveUnicaSession(?array $user): bool
+{
+    if ($user === null) return false;
+    // Compatibilidad con sesiones creadas antes de registrar el proveedor.
+    return ($user['auth_provider'] ?? (($user['user_info']['local'] ?? false) ? 'local' : 'claveunica')) === 'claveunica';
 }
 
 function logoutUser(): void
@@ -172,5 +181,5 @@ function logoutUser(): void
         setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
     }
 
-    session_destroy();
+    if (session_status() === PHP_SESSION_ACTIVE) session_destroy();
 }

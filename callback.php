@@ -49,20 +49,22 @@ $role = null;
 if ($run !== null) {
     try {
         require_once __DIR__ . '/src/db.php';
-        $roleStmt = db()->prepare('SELECT role FROM system_users WHERE run = :run AND is_active = 1 ORDER BY id LIMIT 1');
+        $roleStmt = db()->prepare('SELECT role, is_active FROM system_users WHERE run = :run ORDER BY is_active DESC, id LIMIT 1');
         $roleStmt->execute(['run' => $run]);
-        $storedRole = $roleStmt->fetchColumn();
-        if (is_string($storedRole) && $storedRole !== '') $role = $storedRole;
+        $storedUser = $roleStmt->fetch();
+        if ($storedUser !== false) {
+            if ((int) $storedUser['is_active'] === 1) $role = (string) $storedUser['role'];
+        } else {
+            // La lista inicial solo permite el primer ingreso de un usuario aún no registrado.
+            $role = resolveRoleForUser($userInfo);
+        }
     } catch (Throwable $e) {
         $role = null;
     }
 }
-$role = $role ?? resolveRoleForUser($userInfo);
 if (!in_array($role, [ROLE_HONORARIO, ROLE_DIRECTOR, ROLE_ADMIN, ROLE_RRHH, ROLE_FINANZAS], true)) {
-    http_response_code(403);
-    echo 'Acceso denegado. El RUN ' . htmlspecialchars((string) ($run ?? 'desconocido'), ENT_QUOTES, 'UTF-8') . ' no tiene un perfil habilitado.';
-    exit;
+    logoutFromClaveUnica(true);
 }
 
-loginUser($userInfo, (string) $role);
+loginUser($userInfo, (string) $role, 'claveunica');
 redirectToRoleHome();

@@ -1,0 +1,57 @@
+/* Fuente local: Roboto, SIL Open Font License (fonts/Roboto-OFL.txt). */
+@font-face {
+  font-family: "Roboto";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("fonts/Roboto-Bold.woff2") format("woff2");
+}
+
+/* BTN Clave Única V 2.1 - Estructura Base
+   Fuente: https://wikiguias.digital.gob.cl/Manuales/Bot%C3%B3nCU */
+.btn-cu {
+  --cu-bg: #0F69C4;
+  --cu-bg-hover: #0B4E91;
+  --cu-bg-active: #07305A;
+  --cu-text: #FFF;
+  --cu-outline: #FFBE5C;
+
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--cu-bg);
+  color: var(--cu-text);
+  font-family: "Roboto", -apple-system, sans-serif;
+  font-weight: bold;
+  text-decoration: none;
+  border: none;
+  box-sizing: border-box;
+  user-select: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-cu:hover { background-color: var(--cu-bg-hover); text-decoration: none; }
+.btn-cu:active { background-color: var(--cu-bg-active); }
+
+/* Anillo de enfoque visible (Teclado y Clic) */
+.btn-cu:focus {
+  background-color: var(--cu-bg-hover);
+  outline: 4px solid var(--cu-outline);
+  outline-offset: 0;
+}
+.btn-cu:focus-visible {
+  background-color: var(--cu-bg-hover);
+  outline: 4px solid var(--cu-outline);
+  outline-offset: 0;
+}
+
+/* Ícono Oficial (SVG en base64) y proporciones de texto */
+.btn-cu .cl-claveunica {
+  width: 21px;
+  height: 24px;
+  margin-right: 4px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='21' height='24' viewBox='0 0 21 24' fill='none'%3E%3Cpath d='M10.0545 13.0696C10.5382 13.0696 10.9303 13.4617 10.9303 13.9454C10.9303 14.4291 10.5382 14.8213 10.0545 14.8213C9.57076 14.8213 9.17864 14.4291 9.17864 13.9454C9.17864 13.4617 9.57076 13.0696 10.0545 13.0696Z' fill='white'/%3E%3Cpath d='M9.18573 0.874726C9.18573 0.391628 9.57735 0 10.0605 0H13.5132C13.9963 0 14.3879 0.391628 14.3879 0.874726C14.3879 1.35782 13.9963 1.74945 13.5132 1.74945H10.9352V8.53096C13.5456 8.9523 15.5392 11.216 15.5392 13.9454C15.5392 16.9745 13.0836 19.4301 10.0545 19.4301C7.02534 19.4301 4.56974 16.9745 4.56974 13.9454C4.56974 11.2119 6.56942 8.9454 9.18573 8.52904V0.874726ZM6.31919 13.9454C6.31919 11.8824 7.99154 10.2101 10.0545 10.2101C12.1174 10.2101 13.7898 11.8824 13.7898 13.9454C13.7898 16.0083 12.1174 17.6807 10.0545 17.6807C7.99154 17.6807 6.31919 16.0083 6.31919 13.9454Z' fill-rule='evenodd' clip-rule='evenodd' fill='white'/%3E%3Cpath d='M14.3054 4.83143C13.8677 4.62697 13.3471 4.81604 13.1426 5.25374C12.9382 5.69143 13.1272 6.21201 13.5649 6.41647C16.3989 7.7403 18.3595 10.6148 18.3595 13.9455C18.3595 18.5323 14.6412 22.2505 10.0545 22.2505C5.46774 22.2505 1.74945 18.5323 1.74945 13.9455C1.74945 10.6256 3.6974 7.75894 6.51654 6.42938C6.95348 6.2233 7.14064 5.70204 6.93456 5.2651C6.72849 4.82815 6.20723 4.641 5.77029 4.84707C2.36176 6.45461 0 9.92337 0 13.9455C0 19.4985 4.50154 24 10.0545 24C15.6074 24 20.109 19.4985 20.109 13.9455C20.109 9.91029 17.7318 6.43206 14.3054 4.83143Z' fill='white'/%3E%3C/svg%3E") no-repeat center / contain;
+}
+.btn-cu .texto { text-rendering: geometricPrecision; line-height: 1; margin-left: 2px; }
+.btn-cu.btn-m { min-height: 48px; padding: 8px 14px; font-size: 16px; }

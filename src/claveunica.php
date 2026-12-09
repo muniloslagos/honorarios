@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/bootstrap.php';
+require_once __DIR__ . '/auth.php';
 
 function getClaveUnicaConfig(): array
 {
@@ -9,9 +10,9 @@ function getClaveUnicaConfig(): array
         'client_id' => envValue('CU_CLIENT_ID', ''),
         'client_secret' => envValue('CU_CLIENT_SECRET', ''),
         'redirect_uri' => envValue('CU_REDIRECT_URI', appUrl('callback.php')),
-        'auth_url' => rtrim(envValue('CU_AUTH_URL', 'https://accounts.claveunica.gob.cl/openid/authorize/') ?? '', '/'),
-        'token_url' => rtrim(envValue('CU_TOKEN_URL', 'https://accounts.claveunica.gob.cl/openid/token/') ?? '', '/'),
-        'userinfo_url' => rtrim(envValue('CU_USERINFO_URL', 'https://accounts.claveunica.gob.cl/openid/userinfo/') ?? '', '/'),
+        'auth_url' => trim(envValue('CU_AUTH_URL', 'https://accounts.claveunica.gob.cl/openid/authorize/') ?? ''),
+        'token_url' => trim(envValue('CU_TOKEN_URL', 'https://accounts.claveunica.gob.cl/openid/token/') ?? ''),
+        'userinfo_url' => trim(envValue('CU_USERINFO_URL', 'https://accounts.claveunica.gob.cl/openid/userinfo/') ?? ''),
     ];
 }
 
@@ -79,6 +80,36 @@ function fetchUserInfo(string $accessToken): array
         'Authorization: Bearer ' . $accessToken,
         'Accept: application/json',
     ]);
+}
+
+function buildClaveUnicaLogoutUrl(): string
+{
+    // URI previamente registrada en Gobierno Digital. No recibe parámetros del navegador.
+    $redirectUri = (string) envValue('CU_LOGOUT_REDIRECT_URI', appUrl('logout/callback'));
+    return 'https://accounts.claveunica.gob.cl/api/v1/accounts/app/logout?'
+        . http_build_query(['redirect' => $redirectUri], '', '&', PHP_QUERY_RFC3986);
+}
+
+function claveUnicaLogoutNoticeOptions(int $expires): array
+{
+    return [
+        'expires' => $expires,
+        'path' => rtrim((string) parse_url(appUrl(), PHP_URL_PATH), '/') . '/',
+        'secure' => strtolower((string) parse_url(appUrl(), PHP_URL_SCHEME)) === 'https',
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ];
+}
+
+function logoutFromClaveUnica(bool $accessDenied = false): never
+{
+    // Elimina primero la sesión local, incluso si ClaveÚnica no llega a redirigirnos de vuelta.
+    logoutUser();
+    setcookie('cu_logout_notice', $accessDenied ? 'access_denied' : '',
+        claveUnicaLogoutNoticeOptions($accessDenied ? time() + 300 : time() - 3600));
+    header('Cache-Control: no-store');
+    header('Location: ' . buildClaveUnicaLogoutUrl(), true, 302);
+    exit;
 }
 
 function httpRequest(string $url, string $method, array $headers = [], ?string $body = null): array

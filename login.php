@@ -34,6 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Ingreso local | Sistema Honorarios</title>
+    <link rel="stylesheet" href="assets/claveunica.css">
     <style>
         body{font-family:"Segoe UI",Tahoma,sans-serif;background:#f3f7fb;margin:0;color:#12324a}
         .wrap{max-width:520px;margin:40px auto;padding:20px}
@@ -60,6 +61,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <input type="password" name="password" required>
                 <button type="submit">Ingresar</button>
             </form>
+            <?php if (in_array(strtolower((string) envValue('APP_ENV', 'production')), ['local', 'development', 'dev', 'test', 'testing'], true)): ?>
             <div class="hint">
                 <strong>Credenciales de desarrollo:</strong>
                 <ul>
@@ -69,7 +71,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <li>Honorario: honorario / honorario123</li>
                 </ul>
             </div>
-            <p class="muted"><a href="login.php?mode=claveunica">Usar ClaveÚnica</a> si prefieres el flujo de producción.</p>
+            <?php endif; ?>
+            <p class="muted">También puedes ingresar con ClaveÚnica:</p>
+            <a class="btn-cu btn-m rounded-none" href="login.php?mode=claveunica" aria-label="Continuar con ClaveÚnica">
+                <span class="cl-claveunica" aria-hidden="true"></span>
+                <span class="texto" aria-hidden="true">ClaveÚnica</span>
+            </a>
         </div>
     </div>
 </body>
