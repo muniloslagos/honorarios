@@ -1,0 +1,9 @@
+{
+    "require": {
+        "smalot/pdfparser": "^2.15"
+    },
+    "config": {
+        "allow-plugins": false,
+        "sort-packages": true
+    }
+}

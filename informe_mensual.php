@@ -8,6 +8,7 @@ require_once __DIR__ . '/src/convenio_report_pdf.php';
 require_once __DIR__ . '/src/sgd_certificate.php';
 require_once __DIR__ . '/src/report_workflow_settings.php';
 require_once __DIR__ . '/src/report_period_dates.php';
+require_once __DIR__ . '/src/boleta_reader.php';
 
 $authUser = requireRole(ROLE_HONORARIO);
 $_SESSION['boleta_extract_csrf'] ??= bin2hex(random_bytes(32));
@@ -29,25 +30,7 @@ if (($_GET['action'] ?? '') === 'extract_boleta') {
         echo '{}';
         exit;
     }
-    $process = function_exists('proc_open') ? @proc_open([
-        envValue('BOLETA_PYTHON', 'python'), __DIR__ . '/src/boleta_ocr.py', $path, envValue('BOLETA_TESSERACT', 'tesseract'),
-    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a']], $pipes, null, null, ['bypass_shell' => true]) : false;
-    if (!is_resource($process)) {
-        http_response_code(503);
-        echo '{}';
-        exit;
-    }
-    fclose($pipes[0]);
-    $output = stream_get_contents($pipes[1], 8192);
-    fclose($pipes[1]);
-    $exitCode = proc_close($process);
-    $result = is_string($output) ? json_decode($output, true) : null;
-    if ($exitCode !== 0 || !is_array($result)) {
-        http_response_code(503);
-        echo '{}';
-    } else {
-        echo json_encode((object) $result);
-    }
+    echo json_encode((object) readBoletaFields($path));
     exit;
 }
 $dbUser = ensureHonorarioDbUser($authUser);
@@ -4006,8 +3989,10 @@ function statusBadge(string $s): string
                             filled++;
                         }
                     }
+                    const detected = Object.keys(data).length;
                     feedback.textContent = filled === 3 ? 'Datos extraídos. Revísalos antes de guardar.'
-                        : 'Revisa los datos y completa manualmente los que falten.';
+                        : detected > 0 ? 'Revisa los datos y completa manualmente los que falten.'
+                            : 'No se detectaron datos en la boleta. Puedes ingresarlos manualmente sin volver a adjuntar el PDF.';
                 } catch (error) {
                     if (!signal.aborted) feedback.textContent = 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente.';
                 }
