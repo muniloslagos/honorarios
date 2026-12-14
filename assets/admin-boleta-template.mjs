@@ -1,0 +1,72 @@
+import {openBoletaPdf} from './boleta-pdf.mjs';
+
+const form = document.getElementById('boleta-template-form');
+const picker = document.getElementById('boleta-template-file');
+const canvas = document.getElementById('boleta-template-preview');
+const field = document.getElementById('boleta-template-field');
+const status = document.getElementById('boleta-template-status');
+const image = document.createElement('canvas');
+const fields = ['boleta_number', 'boleta_date', 'boleta_amount'];
+const colors = ['#b22352', '#087b68', '#145bc3'];
+const input = (name, key) => form.elements.namedItem(`zones[${name}][${key}]`);
+let start, revision = 0;
+
+function draw(draft) {
+    if (canvas.hidden) return;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    fields.forEach((name, index) => {
+        const [x, y, w, h] = name === field.value && draft ? draft : ['x','y','w','h'].map(k => Number(input(name,k).value));
+        ctx.strokeStyle = colors[index];
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x * canvas.width / 100, y * canvas.height / 100, w * canvas.width / 100, h * canvas.height / 100);
+    });
+}
+
+picker.addEventListener('change', async () => {
+    const current = ++revision;
+    const file = picker.files[0];
+    canvas.hidden = true;
+    status.textContent = '';
+    if (!file) return;
+    let task;
+    try {
+        status.textContent = 'Abriendo primera página…';
+        task = (await openBoletaPdf(file)).task;
+        const page = await (await task.promise).getPage(1);
+        const original = page.getViewport({scale: 1});
+        const viewport = page.getViewport({scale: Math.min(900 / original.width, 1500 / original.height)});
+        const rendered = document.createElement('canvas');
+        rendered.width = Math.ceil(viewport.width);
+        rendered.height = Math.ceil(viewport.height);
+        await page.render({canvasContext: rendered.getContext('2d'), viewport}).promise;
+        if (current !== revision) return;
+        canvas.width = image.width = rendered.width;
+        canvas.height = image.height = rendered.height;
+        image.getContext('2d').drawImage(rendered, 0, 0);
+        canvas.hidden = false;
+        draw();
+        status.textContent = 'Selecciona un campo y arrastra sobre la boleta.';
+    } catch {
+        if (current === revision) status.textContent = 'No se pudo abrir el PDF de ejemplo.';
+    } finally {
+        if (task) await task.destroy();
+    }
+});
+
+function point(event) {
+    const rect = canvas.getBoundingClientRect();
+    return [(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height].map(n => Math.min(100, Math.max(0, n * 100)));
+}
+function box([x,y], [a,b]) { return [Math.min(x,a), Math.min(y,b), Math.abs(x-a), Math.abs(y-b)]; }
+canvas.addEventListener('pointerdown', event => { canvas.setPointerCapture(event.pointerId); start = point(event); });
+canvas.addEventListener('pointermove', event => { if (start) draw(box(start,point(event))); });
+canvas.addEventListener('pointercancel', () => { start = null; draw(); });
+canvas.addEventListener('pointerup', event => {
+    if (!start) return;
+    const zone = box(start, point(event));
+    start = null;
+    if (zone[2] >= 1 && zone[3] >= 1) ['x','y','w','h'].forEach((key, index) => { input(field.value,key).value = (Math.floor(zone[index] * 100) / 100).toFixed(2); });
+    draw();
+});
+form.addEventListener('input', event => { if (event.target.name.startsWith('zones[')) draw(); });

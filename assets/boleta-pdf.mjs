@@ -14,7 +14,7 @@ export function parseBoleta(text) {
             fields.boleta_date = value.toISOString().slice(0, 10);
         }
     }
-    const amount = text.match(/^ *Total(?: +liquido)? *: *\$? *(?:\n *\$? *)?(\d{1,3}(?:[., ]\d{3})+|\d+) *(?:\.-)? *$/im);
+    const amount = text.match(/^ *Total(?: +liquido)? *: *\$? *(?:\n *\$? *)?(\d{1,3}(?:[., ]\d{3})+|\d+) *(?:\.-)?[ |)]*$/im);
     if (amount) {
         const value = Number(amount[1].replace(/\D/g, ''));
         if (value > 0 && value <= 999999999999) fields.boleta_amount = value;
@@ -34,8 +34,28 @@ function loadOcrLibrary() {
     return ocrLibrary;
 }
 
-async function recognizePage(page, signal, onWorkerError) {
-    const {createWorker} = await loadOcrLibrary();
+let preparedWorker;
+function startWorker() {
+    const state = {onError: null};
+    const failure = new Promise((_, reject) => { state.onError = () => reject(new Error('ocr-assets')); });
+    const dir = new URL('./vendor/ocr/', import.meta.url);
+    const start = loadOcrLibrary().then(({createWorker}) => createWorker('spa', 1, {
+        workerPath: new URL('worker.min.js', dir).href,
+        corePath: new URL('tesseract-core-lstm.wasm.js', dir).href,
+        langPath: dir.href, workerBlobURL: false, cacheMethod: 'write', cachePath: 'honorarios-ocr-spa-best-int-v1',
+        errorHandler: () => state.onError(),
+    }));
+    state.ready = Promise.race([start, failure]);
+    return state;
+}
+
+export function warmBoletaOcr() {
+    if (preparedWorker) return;
+    const state = preparedWorker = startWorker();
+    state.ready.catch(() => { if (preparedWorker === state) preparedWorker = undefined; });
+}
+
+async function recognizePage(page, signal, onWorkerError, zones) {
     signal?.throwIfAborted();
     const original = page.getViewport({scale: 1});
     const longestSide = Math.max(original.width, original.height);
@@ -56,19 +76,39 @@ async function recognizePage(page, signal, onWorkerError) {
     };
     let worker;
     try {
-        await renderAt(2200);
+        const state = preparedWorker ?? startWorker();
+        preparedWorker = undefined;
+        worker = await state.ready;
+        state.onError = onWorkerError;
         signal?.throwIfAborted();
-        const dir = new URL('./vendor/ocr/', import.meta.url);
-        worker = await createWorker('spa', 1, {
-            workerPath: new URL('worker.min.js', dir).href,
-            corePath: new URL('tesseract-core-lstm.wasm.js', dir).href,
-            langPath: dir.href,
-            workerBlobURL: false,
-            // Cache only the bundled language model, never the document or its text.
-            cacheMethod: 'write',
-            cachePath: 'honorarios-ocr-spa-best-int-v1',
-            errorHandler: onWorkerError,
-        });
+        await renderAt(2200);
+        if (zones) {
+            const rectangles = ['boleta_number','boleta_date','boleta_amount'].map(key => {
+                const zone = zones[key];
+                const left = Math.floor(canvas.width * zone.x / 100), top = Math.floor(canvas.height * zone.y / 100);
+                const width = Math.min(canvas.width - left, Math.ceil(canvas.width * zone.w / 100));
+                const height = Math.min(canvas.height - top, Math.ceil(canvas.height * zone.h / 100));
+                return {left, top, width, height};
+            });
+            const strip = document.createElement('canvas');
+            strip.width = Math.max(...rectangles.map(rect => rect.width)) + 24;
+            strip.height = rectangles.reduce((total, rect) => total + rect.height + 24, 12);
+            const stripContext = strip.getContext('2d', {alpha: false});
+            if (stripContext) {
+                stripContext.fillStyle = '#fff';
+                stripContext.fillRect(0, 0, strip.width, strip.height);
+                let y = 12;
+                for (const {left, top, width, height} of rectangles) {
+                    stripContext.drawImage(canvas, left, top, width, height, 12, y, width, height);
+                    y += height + 24;
+                }
+                try {
+                    const {data} = await worker.recognize(strip);
+                    const zoned = parseBoleta('BOLETA DE HONORARIOS\n' + data.text);
+                    if (Object.keys(zoned).length === 3) return zoned;
+                } finally { strip.width = strip.height = 0; }
+            }
+        }
         signal?.throwIfAborted();
         const {data} = await worker.recognize(canvas);
         signal?.throwIfAborted();
@@ -86,7 +126,7 @@ async function recognizePage(page, signal, onWorkerError) {
     }
 }
 
-async function recognizeWithDeadline(page, signal) {
+async function recognizeWithDeadline(page, signal, zones) {
     const controller = new AbortController();
     const cancel = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', cancel, {once: true});
@@ -101,7 +141,7 @@ async function recognizeWithDeadline(page, signal) {
         rejectWorker = () => reject(new Error('ocr-assets'));
     });
     try {
-        return await Promise.race([recognizePage(page, controller.signal, rejectWorker), stop]);
+        return await Promise.race([recognizePage(page, controller.signal, rejectWorker, zones), stop]);
     } catch (error) {
         if (!signal?.aborted && Object.keys(rejectWorker.partial ?? {}).length) return rejectWorker.partial;
         throw error;
@@ -112,12 +152,17 @@ async function recognizeWithDeadline(page, signal) {
     }
 }
 
-export async function readBoleta(file, {signal, onOcr} = {}) {
+export async function openBoletaPdf(file) {
     if (file.size > 20 * 1024 * 1024) throw new Error('file-too-large');
     const pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
     const task = pdfjs.getDocument({data: await file.arrayBuffer(), isEvalSupported: false, useWasm: false});
     task.onPassword = () => { void task.destroy(); };
+    return {task, pdfjs};
+}
+
+export async function readBoleta(file, {signal, onOcr, zones} = {}) {
+    const {task, pdfjs} = await openBoletaPdf(file);
     try {
         const pdf = await task.promise;
         const permissions = await pdf.getPermissions();
@@ -131,7 +176,7 @@ export async function readBoleta(file, {signal, onOcr} = {}) {
         signal?.throwIfAborted();
         onOcr?.();
         try {
-            return {...await recognizeWithDeadline(page, signal), ...fields};
+            return {...await recognizeWithDeadline(page, signal, zones), ...fields};
         } catch (error) {
             if (Object.keys(fields).length) return fields;
             throw error;

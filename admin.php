@@ -10,6 +10,7 @@ header('Content-Type: text/html; charset=UTF-8');
 
 $authUser = requireRole(ROLE_ADMIN);
 require_once __DIR__ . '/src/report_workflow_settings.php';
+require_once __DIR__ . '/src/boleta_template.php';
 $_SESSION['report_workflow_csrf'] ??= bin2hex(random_bytes(32));
 $pdo = db();
 
@@ -51,7 +52,13 @@ try {
         $action = (string) ($_POST['action'] ?? '');
         $userId = (int) ($_POST['user_id'] ?? 0);
 
-        if ($action === 'save_report_workflow') {
+        if ($action === 'save_boleta_template') {
+            if (!hash_equals($_SESSION['report_workflow_csrf'], (string) ($_POST['csrf'] ?? ''))) throw new RuntimeException('La sesión del formulario venció.');
+            if (!getBoletaTemplate($pdo)['available']) throw new RuntimeException('Aplica la migración 020 para configurar la plantilla.');
+            $zones = isset($_POST['template_enabled']) ? validateBoletaZones((array) ($_POST['zones'] ?? [])) : null;
+            $pdo->prepare('INSERT INTO boleta_ocr_settings (id,template_json) VALUES (1,?) ON DUPLICATE KEY UPDATE template_json=VALUES(template_json)')->execute([$zones === null ? null : json_encode($zones, JSON_THROW_ON_ERROR)]);
+            $success = 'Plantilla de boleta guardada.';
+        } elseif ($action === 'save_report_workflow') {
             if (!hash_equals($_SESSION['report_workflow_csrf'], (string) ($_POST['csrf'] ?? ''))) {
                 throw new RuntimeException('La sesión del formulario venció.');
             }
@@ -208,6 +215,7 @@ try {
 
 $smtpSettings = getSmtpSettings($pdo);
 $reportSgdSetting = reportSgdSetting($pdo);
+$boletaTemplate = getBoletaTemplate($pdo);
 
 $usersStmt = $pdo->query('SELECT u.id, u.run, u.first_names, u.last_names, u.full_name, u.email, u.phone, u.role, u.profession_experience, u.direction_id, u.is_active, s.original_name AS signature_name, s.stored_path AS signature_path
                           FROM system_users u
@@ -273,6 +281,9 @@ foreach ($users as $row) {
                     <button class="btn" type="submit">Guardar configuración</button>
                 <?php endif; ?>
             </form>
+        </section>
+        <section class="card" id="boleta-template" style="margin-bottom:20px">
+            <?php require __DIR__ . '/src/admin_boleta_template.php'; ?>
         </section>
         <section class="card" id="smtp" style="margin-bottom:20px">
             <div class="card-head"><h2>Configuración SMTP</h2></div>

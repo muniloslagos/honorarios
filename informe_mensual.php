@@ -13,6 +13,7 @@ $authUser = requireRole(ROLE_HONORARIO);
 $_SESSION['report_annex_csrf'] ??= bin2hex(random_bytes(32));
 $dbUser = ensureHonorarioDbUser($authUser);
 $pdo = db();
+require_once __DIR__ . '/src/boleta_template.php';
 $reportSgdEnabled = reportSgdSetting($pdo) ?? true;
 $sgdStorageReady = sgdStorageAvailable($pdo);
 
@@ -3936,6 +3937,10 @@ function statusBadge(string $s): string
         })();
     </script>
     <script>
+        const boletaZones = <?php echo json_encode(getBoletaTemplate($pdo)['zones'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+        if (document.getElementById('wizardActivitiesForm') || document.getElementById('wizardManualBoletaForm')) {
+            import('./assets/boleta-pdf.mjs').then(module => module.warmBoletaOcr()).catch(() => {});
+        }
         document.querySelectorAll('input[type="file"][name="boleta_pdf"], input[type="file"][name="boleta_pdf_manual"]').forEach((input) => {
             const fields = Object.fromEntries(['boleta_number', 'boleta_date', 'boleta_amount'].map((name) => [name, input.form.elements.namedItem(name)]));
             if (Object.values(fields).some((field) => !field)) return;
@@ -3956,7 +3961,7 @@ function statusBadge(string $s): string
                 feedback.textContent = 'Leyendo datos de la boleta…';
                 try {
                     const {readBoleta} = await import('./assets/boleta-pdf.mjs');
-                    const data = await readBoleta(file, {signal, onOcr: () => {
+                    const data = await readBoleta(file, {signal, zones: boletaZones, onOcr: () => {
                         if (currentRevision === revision) feedback.textContent = 'Reconociendo la boleta con OCR en este navegador…';
                     }});
                     if (currentRevision !== revision) return;

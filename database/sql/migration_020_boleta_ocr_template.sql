@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS boleta_ocr_settings (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  template_json TEXT NULL
+) ENGINE=InnoDB;
