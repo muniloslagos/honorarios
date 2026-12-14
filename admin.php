@@ -9,6 +9,8 @@ require_once __DIR__ . '/src/admin_navigation.php';
 header('Content-Type: text/html; charset=UTF-8');
 
 $authUser = requireRole(ROLE_ADMIN);
+require_once __DIR__ . '/src/report_workflow_settings.php';
+$_SESSION['report_workflow_csrf'] ??= bin2hex(random_bytes(32));
 $pdo = db();
 
 $adminRun = (string) ($authUser['run'] ?? '');
@@ -49,7 +51,15 @@ try {
         $action = (string) ($_POST['action'] ?? '');
         $userId = (int) ($_POST['user_id'] ?? 0);
 
-        if ($action === 'save_smtp') {
+        if ($action === 'save_report_workflow') {
+            if (!hash_equals($_SESSION['report_workflow_csrf'], (string) ($_POST['csrf'] ?? ''))) {
+                throw new RuntimeException('La sesión del formulario venció.');
+            }
+            if (reportSgdSetting($pdo) === null) throw new RuntimeException('Aplica la migración 019 para configurar este flujo.');
+            $pdo->prepare('INSERT INTO report_workflow_settings (id, sgd_enabled) VALUES (1, ?) ON DUPLICATE KEY UPDATE sgd_enabled=VALUES(sgd_enabled)')
+                ->execute([isset($_POST['report_sgd_enabled']) ? 1 : 0]);
+            $success = 'Flujo de informes guardado.';
+        } elseif ($action === 'save_smtp') {
             $host = trim((string) ($_POST['smtp_host'] ?? ''));
             $port = (int) ($_POST['smtp_port'] ?? 0);
             $encryption = (string) ($_POST['smtp_encryption'] ?? 'tls');
@@ -197,6 +207,7 @@ try {
 }
 
 $smtpSettings = getSmtpSettings($pdo);
+$reportSgdSetting = reportSgdSetting($pdo);
 
 $usersStmt = $pdo->query('SELECT u.id, u.run, u.first_names, u.last_names, u.full_name, u.email, u.phone, u.role, u.profession_experience, u.direction_id, u.is_active, s.original_name AS signature_name, s.stored_path AS signature_path
                           FROM system_users u
@@ -249,6 +260,20 @@ foreach ($users as $row) {
         </header>
         <?php if ($success !== ''): ?><div class="alert ok"><?php echo htmlspecialchars($success, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
         <?php if ($error !== ''): ?><div class="alert error"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
+        <section class="card" id="report-workflow" style="margin-bottom:20px">
+            <form method="post" class="smtp-form">
+                <h2>Firma de informes</h2>
+                <?php if ($reportSgdSetting === null): ?>
+                    <p>Aplica la migración 019 para configurar el envío a SGD.</p>
+                <?php else: ?>
+                    <input type="hidden" name="action" value="save_report_workflow">
+                    <input type="hidden" name="csrf" value="<?php echo htmlspecialchars($_SESSION['report_workflow_csrf'], ENT_QUOTES, 'UTF-8'); ?>">
+                    <label class="switch"><input type="checkbox" name="report_sgd_enabled" <?php echo $reportSgdSetting ? 'checked' : ''; ?>> Habilitar envío de informes a SGD para firma del director</label>
+                    <p class="smtp-note">Si está desactivado, el prestador puede abrir el informe y el certificado para imprimirlos.</p>
+                    <button class="btn" type="submit">Guardar configuración</button>
+                <?php endif; ?>
+            </form>
+        </section>
         <section class="card" id="smtp" style="margin-bottom:20px">
             <div class="card-head"><h2>Configuración SMTP</h2></div>
             <form method="post" class="smtp-form">

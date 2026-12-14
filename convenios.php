@@ -7,10 +7,23 @@ require_once __DIR__ . '/src/honorario_data.php';
 $authUser = requireRole(ROLE_HONORARIO);
 $dbUser = ensureHonorarioDbUser($authUser);
 $pdo = db();
+$supervisionDirections = $pdo->query('SELECT id, name FROM directions WHERE is_active = 1 ORDER BY name')->fetchAll(PDO::FETCH_KEY_PAIR);
+$selectedSupervisionDirectionId = (int) ($_POST['supervision_direction_id'] ?? $dbUser['direction_id'] ?? 0);
 
 $success = '';
 $error = '';
 $showCreateAgreementForm = isset($_POST['create_agreement']) || isset($_POST['create_decree_inline']);
+$_SESSION['inline_decree_csrf'] ??= bin2hex(random_bytes(32));
+$inlineDecreeJson = isset($_POST['create_decree_inline']) && ($_SERVER['HTTP_ACCEPT'] ?? '') === 'application/json';
+
+function respondInlineDecree(array $data, int $status = 200): void
+{
+    http_response_code($status);
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
 
 function resolveAgreementStatus(string $startDate, string $endDate): string
 {
@@ -36,6 +49,9 @@ function resolveAgreementStatus(string $startDate, string $endDate): string
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         if (isset($_POST['create_decree_inline'])) {
+            if (!hash_equals($_SESSION['inline_decree_csrf'], (string) ($_POST['inline_decree_csrf'] ?? ''))) {
+                throw new RuntimeException('La sesión del formulario venció.');
+            }
             $decreeNumber = trim((string) ($_POST['decree_number_inline'] ?? ''));
             $decreeDate = trim((string) ($_POST['decree_date_inline'] ?? ''));
 
@@ -47,7 +63,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $stmt = $pdo->prepare('INSERT INTO decrees (honorario_user_id, decree_number, decree_date, pdf_original_name, pdf_path, created_by_user_id)
                                    VALUES (:uid,:num,:dt,:pdfn,:pdfp,:actor)
-                                   ON DUPLICATE KEY UPDATE decree_date=VALUES(decree_date), pdf_original_name=VALUES(pdf_original_name), pdf_path=VALUES(pdf_path)');
+                                   ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id), decree_date=VALUES(decree_date), pdf_original_name=COALESCE(VALUES(pdf_original_name), pdf_original_name), pdf_path=COALESCE(VALUES(pdf_path), pdf_path)');
             $stmt->execute([
                 'uid' => $dbUser['id'],
                 'num' => $decreeNumber,
@@ -57,6 +73,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'actor' => $dbUser['id'],
             ]);
 
+            if ($inlineDecreeJson) {
+                respondInlineDecree(['id' => (int) $pdo->lastInsertId(), 'label' => $decreeNumber . ' (' . $decreeDate . ')']);
+            }
             $success = 'Decreto agregado desde modal.';
         }
 
@@ -65,10 +84,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $agreementDate = trim((string) ($_POST['agreement_date'] ?? ''));
             $startDate = trim((string) ($_POST['start_date'] ?? ''));
             $endDate = trim((string) ($_POST['end_date'] ?? ''));
-            $installments = trim((string) ($_POST['installments_total'] ?? ''));
             $programItem = trim((string) ($_POST['program_item'] ?? ''));
             $professionExperience = trim((string) ($_POST['profession_experience'] ?? ''));
-            $supervisionUnit = trim((string) ($_POST['supervision_unit'] ?? ''));
+            $supervisionUnit = $supervisionDirections[$selectedSupervisionDirectionId] ?? '';
+            if ($supervisionUnit === '') {
+                throw new RuntimeException('Selecciona una dirección o unidad de supervisión habilitada.');
+            }
             $decreeId = trim((string) ($_POST['decree_id'] ?? ''));
 
             $functionItems = $_POST['functions_items'] ?? [];
@@ -97,9 +118,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Completa los campos obligatorios del convenio.');
             }
 
+            foreach ([$startDate, $endDate] as $validityDate) {
+                $parsedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $validityDate);
+                if ($parsedDate === false || $parsedDate->format('Y-m-d') !== $validityDate || (int) $parsedDate->format('Y') < 1000) {
+                    throw new RuntimeException('Ingresa fechas de vigencia válidas.');
+                }
+            }
+            if ($endDate < $startDate) {
+                throw new RuntimeException('La fecha de fin de vigencia no puede ser anterior a la de inicio.');
+            }
+            $installments = ((int) substr($endDate, 0, 4) - (int) substr($startDate, 0, 4)) * 12
+                + (int) substr($endDate, 5, 2) - (int) substr($startDate, 5, 2) + 1;
             $status = resolveAgreementStatus($startDate, $endDate);
 
             $agreementPdf = uploadPdf($_FILES['agreement_pdf'] ?? [], 'agreements/' . $dbUser['run']);
+            if ($agreementPdf === null) {
+                throw new RuntimeException('Adjunta el PDF del convenio firmado antes de guardar.');
+            }
 
             $stmt = $pdo->prepare('INSERT INTO agreements (
                     honorario_user_id, agreement_number, agreement_date, start_date, end_date, installments_total,
@@ -126,7 +161,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'ad' => $agreementDate,
                 'sd' => $startDate,
                 'ed' => $endDate,
-                'ins' => $installments !== '' ? (int) $installments : null,
+                'ins' => $installments,
                 'prog' => $programItem,
                 'profession' => $professionExperience,
                 'supervision' => $supervisionUnit,
@@ -266,6 +301,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $success = 'Funciones del convenio actualizadas correctamente.';
         }
     } catch (Throwable $e) {
+        if ($inlineDecreeJson) {
+            if ($e instanceof RuntimeException && !($e instanceof PDOException)) {
+                respondInlineDecree(['error' => $e->getMessage()], 422);
+            }
+            respondInlineDecree(['error' => 'No fue posible guardar el decreto. Intenta nuevamente.'], 500);
+        }
         $error = $e->getMessage();
     }
 }
@@ -606,9 +647,14 @@ if (count($agreements) > 0) {
 
         textarea { min-height: 110px; resize: vertical; }
 
+        .decree-field { grid-column: span 2; }
         .decree-helper {
-            margin-top: 6px;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-items: center;
+            gap: 12px;
         }
+        .decree-helper button { justify-self: start; }
 
         .form-footer {
             margin-top: 14px;
@@ -704,22 +750,6 @@ if (count($agreements) > 0) {
 
         .pdf-link:hover { text-decoration: underline; }
 
-        .fn-preview {
-            display: grid;
-            gap: 8px;
-            padding: 10px;
-            border: 1px dashed #b9cfe0;
-            border-radius: var(--radius-md);
-            background: #fafdff;
-            min-height: 76px;
-        }
-
-        .fn-empty {
-            margin: 0;
-            color: var(--c-muted);
-            font-size: .85rem;
-        }
-
         .fn-row {
             display: flex;
             align-items: center;
@@ -729,6 +759,12 @@ if (count($agreements) > 0) {
 
         .fn-row input[type="text"] {
             flex: 1;
+        }
+
+        .fn-row textarea {
+            flex: 1;
+            min-width: 0;
+            align-self: flex-start;
         }
 
         .btn-danger {
@@ -767,6 +803,14 @@ if (count($agreements) > 0) {
             overflow: hidden;
         }
 
+        #viewFunctionsDialog {
+            width: min(560px, calc(100% - 2rem));
+            max-height: calc(100% - 2rem);
+            margin: auto;
+            padding: 0;
+            overflow: auto;
+        }
+
         .modal-head {
             padding: 14px 16px;
             border-bottom: 1px solid var(--c-border);
@@ -794,6 +838,8 @@ if (count($agreements) > 0) {
         }
 
         @media (max-width: 640px) {
+            .decree-field { grid-column: auto; }
+            .decree-helper { grid-template-columns: 1fr; }
             .page { padding: 0 14px; }
             .shell { display: block; }
             .sidebar {
@@ -817,8 +863,8 @@ if (count($agreements) > 0) {
             <p class="sidebar-subtitle">Panel del perfil Honorario</p>
             <nav class="sidebar-menu" aria-label="Menu principal">
                 <a class="sidebar-link" href="dashboard.php">Inicio <span class="sidebar-tag">Home</span></a>
-                <a class="sidebar-link active" href="convenios.php">Mis convenios <span class="sidebar-tag">Activo</span></a>
                 <a class="sidebar-link" href="decretos.php">Mis decretos <span class="sidebar-tag">Activo</span></a>
+                <a class="sidebar-link active" href="convenios.php">Mis convenios <span class="sidebar-tag">Activo</span></a>
                 <a class="sidebar-link" href="informe_mensual.php">Informe mensual <span class="sidebar-tag">Prioridad</span></a>
                 <a class="sidebar-link" href="#">Carga PDF firmado <span class="sidebar-tag">Prox.</span></a>
                 <a class="sidebar-link" href="#">Historial <span class="sidebar-tag">Prox.</span></a>
@@ -861,7 +907,6 @@ if (count($agreements) > 0) {
                             <th>Convenio</th>
                             <th>Vigencia</th>
                             <th>Decreto</th>
-                            <th>Funciones</th>
                             <th>PDF</th>
                             <th>Acciones</th>
                         </tr>
@@ -871,26 +916,18 @@ if (count($agreements) > 0) {
                             <?php
                                 $status = resolveAgreementStatus((string) $a['start_date'], (string) $a['end_date']);
                                 $statusClass = $status === 'VIGENTE' ? 'status-vigente' : ($status === 'PENDIENTE_FIRMA' ? 'status-pendiente' : 'status-no-vigente');
+                                $statusLabel = $status === 'PENDIENTE_FIRMA' ? 'Vigencia futura' : $status;
                             ?>
                             <tr>
                                 <td>
                                     <p class="agreement-title"><?php echo htmlspecialchars((string) $a['agreement_number'], ENT_QUOTES, 'UTF-8'); ?></p>
                                     <p class="agreement-meta"><?php echo htmlspecialchars((string) $a['program_item'], ENT_QUOTES, 'UTF-8'); ?></p>
                                     <p class="agreement-meta" style="margin-top: 6px;">
-                                        <span class="status-badge <?php echo $statusClass; ?>"><?php echo htmlspecialchars($status, ENT_QUOTES, 'UTF-8'); ?></span>
+                                        <span class="status-badge <?php echo $statusClass; ?>"><?php echo htmlspecialchars($statusLabel, ENT_QUOTES, 'UTF-8'); ?></span>
                                     </p>
                                 </td>
                                 <td><?php echo htmlspecialchars((string) $a['start_date'] . ' a ' . (string) $a['end_date'], ENT_QUOTES, 'UTF-8'); ?></td>
                                 <td><?php echo htmlspecialchars((string) ($a['decree_number'] ?? '-'), ENT_QUOTES, 'UTF-8'); ?></td>
-                                <td>
-                                    <?php $items = $functionsByAgreement[(int) $a['id']] ?? []; ?>
-                                    <?php foreach ($items as $fn): ?>
-                                        <span class="list-chip"><?php echo htmlspecialchars((string) $fn['text'], ENT_QUOTES, 'UTF-8'); ?></span>
-                                    <?php endforeach; ?>
-                                    <?php if (count($items) === 0): ?>
-                                        <span class="agreement-meta">Sin funciones registradas</span>
-                                    <?php endif; ?>
-                                </td>
                                 <td>
                                     <?php if (!empty($a['pdf_path'])): ?>
                                         <a class="pdf-link" href="<?php echo htmlspecialchars((string) $a['pdf_path'], ENT_QUOTES, 'UTF-8'); ?>" target="_blank" rel="noopener">Ver PDF</a>
@@ -900,6 +937,8 @@ if (count($agreements) > 0) {
                                 </td>
                                 <td>
                                     <?php $items = $functionsByAgreement[(int) $a['id']] ?? []; ?>
+                                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <button class="btn btn-link openViewFunctionsModal" type="button" aria-haspopup="dialog">Ver funciones</button>
                                     <button
                                         class="btn btn-link openEditFunctionsModal"
                                         type="button"
@@ -909,12 +948,13 @@ if (count($agreements) > 0) {
                                     >
                                         Editar funciones
                                     </button>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
                         <?php if (count($agreements) === 0): ?>
                             <tr>
-                                <td colspan="6" class="empty">No hay convenios registrados.</td>
+                                <td colspan="5" class="empty">No hay convenios registrados.</td>
                             </tr>
                         <?php endif; ?>
                     </tbody>
@@ -933,7 +973,7 @@ if (count($agreements) > 0) {
 
                     <div class="grid">
                         <div class="field">
-                            <label>Numero convenio</label>
+                            <label>Nombre Convenio</label>
                             <input name="agreement_number" required>
                         </div>
                         <div class="field">
@@ -941,17 +981,17 @@ if (count($agreements) > 0) {
                             <input type="date" name="agreement_date" required>
                         </div>
                         <div class="field">
-                            <label>Vigencia inicio</label>
+                            <label>Fecha Inicio</label>
                             <input type="date" name="start_date" required>
                         </div>
                         <div class="field">
-                            <label>Vigencia fin</label>
+                            <label>Fecha Fin</label>
                             <input type="date" name="end_date" required>
                         </div>
 
                         <div class="field">
-                            <label>Cuotas</label>
-                            <input type="number" min="1" name="installments_total" placeholder="Ej: 12">
+                            <label for="agreementInstallments">Cuotas (automático)</label>
+                            <input type="number" id="agreementInstallments" placeholder="Según vigencia" readonly>
                         </div>
                         <div class="field">
                             <label>Programa o item</label>
@@ -962,41 +1002,41 @@ if (count($agreements) > 0) {
                             <input name="profession_experience" required placeholder="Ej: Administrador Público">
                         </div>
                         <div class="field">
-                            <label>Dirección o unidad de supervisión</label>
-                            <input name="supervision_unit" required placeholder="Ej: Dirección de Desarrollo Comunitario">
+                            <label for="supervisionDirection">Dirección o unidad de supervisión</label>
+                            <select id="supervisionDirection" name="supervision_direction_id" required>
+                                <option value=""><?php echo $supervisionDirections ? 'Seleccionar dirección' : 'No hay direcciones habilitadas'; ?></option>
+                                <?php foreach ($supervisionDirections as $directionId => $directionName): ?>
+                                    <option value="<?php echo (int) $directionId; ?>"<?php echo (int) $directionId === $selectedSupervisionDirectionId ? ' selected' : ''; ?>><?php echo htmlspecialchars($directionName, ENT_QUOTES, 'UTF-8'); ?></option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
-                        <div class="field">
-                            <label>N° decreto que lo aprueba</label>
-                            <select name="decree_id">
+                        <div class="field decree-field">
+                            <label for="agreementDecree">N° decreto que lo aprueba</label>
+                            <div class="decree-helper">
+                            <select name="decree_id" id="agreementDecree">
                                 <option value="">-- Seleccionar --</option>
                                 <?php foreach ($decrees as $d): ?>
                                     <option value="<?php echo (int) $d['id']; ?>"><?php echo htmlspecialchars((string) $d['decree_number'] . ' (' . (string) $d['decree_date'] . ')', ENT_QUOTES, 'UTF-8'); ?></option>
                                 <?php endforeach; ?>
                             </select>
-                            <div class="decree-helper">
-                                <button class="btn btn-link" type="button" id="openDecreeModal">No existe? Agregar decreto</button>
+                                <button class="btn btn-link" type="button" id="openDecreeModal">¿No existe? Agregar decreto</button>
                             </div>
-                        </div>
-                        <div class="field">
-                            <label>Estado (automatico)</label>
-                            <input type="text" value="Se calcula segun vigencia" readonly>
+                            <p class="form-hint" id="inlineDecreeStatus" role="status" hidden></p>
                         </div>
                     </div>
 
                     <div class="grid-2" style="margin-top:12px;">
                         <div class="field">
                             <label>Funciones del convenio</label>
-                            <div class="fn-preview" id="createFunctionsPreview">
-                                <p class="fn-empty">Aun no agregas funciones.</p>
-                            </div>
                             <div id="createFunctionsHidden"></div>
-                            <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+                            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                                 <button class="btn btn-link" type="button" id="openCreateFunctionsModal">Agregar funciones</button>
+                                <button class="btn btn-link" type="button" id="createFunctionsCount" style="display:none"></button>
                             </div>
                         </div>
                         <div class="field">
-                            <label>Documento PDF</label>
-                            <input type="file" name="agreement_pdf" accept="application/pdf">
+                            <label for="agreementPdf">Convenio PDF firmado</label>
+                            <input type="file" id="agreementPdf" name="agreement_pdf" accept="application/pdf" required>
                         </div>
                     </div>
 
@@ -1017,8 +1057,10 @@ if (count($agreements) > 0) {
                 <h3>Agregar decreto sin salir</h3>
             </div>
             <div class="modal-body">
-                <form method="post" enctype="multipart/form-data">
+                <form method="post" enctype="multipart/form-data" id="inlineDecreeForm">
                     <input type="hidden" name="create_decree_inline" value="1">
+                    <input type="hidden" name="inline_decree_csrf" value="<?php echo htmlspecialchars($_SESSION['inline_decree_csrf'], ENT_QUOTES, 'UTF-8'); ?>">
+                    <p id="inlineDecreeError" role="alert" hidden></p>
 
                     <div class="field">
                         <label>N° decreto</label>
@@ -1061,6 +1103,19 @@ if (count($agreements) > 0) {
         </div>
     </div>
 
+    <dialog id="viewFunctionsDialog" class="modal" aria-labelledby="viewFunctionsTitle">
+        <div class="modal-head">
+            <h3 id="viewFunctionsTitle">Funciones del convenio</h3>
+        </div>
+        <div class="modal-body">
+            <ol id="viewFunctionsList" style="padding-inline-start:1.5rem; overflow-wrap:anywhere; white-space:pre-line;"></ol>
+            <p id="viewFunctionsEmpty" hidden>Sin funciones registradas.</p>
+            <form method="dialog" class="modal-actions">
+                <button class="btn btn-soft" autofocus>Cerrar</button>
+            </form>
+        </div>
+    </dialog>
+
     <div id="editFunctionsModalBg" class="modal-bg" aria-hidden="true">
         <div class="modal">
             <div class="modal-head">
@@ -1086,6 +1141,42 @@ if (count($agreements) > 0) {
         const open = document.getElementById('openDecreeModal');
         const close = document.getElementById('closeDecreeModal');
         const bg = document.getElementById('decreeModalBg');
+        const decreeForm = document.getElementById('inlineDecreeForm');
+        const decreeSelect = document.getElementById('agreementDecree');
+        const decreeError = document.getElementById('inlineDecreeError');
+        const decreeStatus = document.getElementById('inlineDecreeStatus');
+        decreeForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const submit = decreeForm.querySelector('[type="submit"]');
+            if (submit.disabled) return;
+            submit.disabled = true;
+            decreeError.hidden = true;
+            try {
+                const response = await fetch('convenios.php', {
+                    method: 'POST', headers: { Accept: 'application/json' }, body: new FormData(decreeForm)
+                });
+                if (!response.headers.get('Content-Type')?.includes('application/json')) {
+                    throw new Error('No se pudo confirmar el guardado del decreto.');
+                }
+                const result = await response.json();
+                if (!response.ok || !result.id) throw new Error(result.error || 'No se pudo guardar el decreto.');
+                const id = String(result.id);
+                const existing = Array.from(decreeSelect.options).find(option => option.value === id);
+                if (existing) existing.textContent = result.label;
+                else decreeSelect.add(new Option(result.label, id));
+                decreeSelect.value = id;
+                decreeStatus.textContent = 'Decreto guardado y seleccionado.';
+                decreeStatus.hidden = false;
+                decreeForm.reset();
+                bg.style.display = 'none';
+                decreeSelect.focus();
+            } catch (error) {
+                decreeError.textContent = error.message || 'No se pudo guardar el decreto.';
+                decreeError.hidden = false;
+            } finally {
+                submit.disabled = false;
+            }
+        });
         if (open && close && bg) {
             open.addEventListener('click', function () {
                 bg.style.display = 'flex';
@@ -1100,7 +1191,7 @@ if (count($agreements) > 0) {
             });
         }
 
-        function createFunctionRow(value, hiddenId) {
+        function createFunctionRow(value, hiddenId, multiline = false) {
             const row = document.createElement('div');
             row.className = 'fn-row';
 
@@ -1109,8 +1200,13 @@ if (count($agreements) > 0) {
             idInput.name = hiddenId ? 'function_ids[]' : '';
             idInput.value = hiddenId || '0';
 
-            const input = document.createElement('input');
-            input.type = 'text';
+            const input = document.createElement(multiline ? 'textarea' : 'input');
+            if (multiline) {
+                input.rows = 4;
+                input.setAttribute('aria-label', 'Descripción de la función');
+            } else {
+                input.type = 'text';
+            }
             input.value = value || '';
             input.placeholder = 'Describe una funcion...';
 
@@ -1137,6 +1233,28 @@ if (count($agreements) > 0) {
         }
 
         const agreementFormCard = document.getElementById('agregar-convenio');
+        const validityStart = agreementFormCard?.querySelector('[name="start_date"]');
+        const validityEnd = agreementFormCard?.querySelector('[name="end_date"]');
+        const agreementInstallments = document.getElementById('agreementInstallments');
+
+        if (validityStart && validityEnd && agreementInstallments) {
+            const updateInstallments = () => {
+                const start = validityStart.value;
+                const end = validityEnd.value;
+                const reversed = Boolean(start && end && validityEnd.valueAsNumber < validityStart.valueAsNumber);
+                validityEnd.setCustomValidity(reversed ? 'La fecha de fin de vigencia no puede ser anterior a la de inicio.' : '');
+                if (!start || !end || reversed) {
+                    agreementInstallments.value = '';
+                    return;
+                }
+                const [startYear, startMonth] = start.split('-').map(Number);
+                const [endYear, endMonth] = end.split('-').map(Number);
+                agreementInstallments.value = (endYear - startYear) * 12 + endMonth - startMonth + 1;
+            };
+            validityStart.addEventListener('input', updateInstallments);
+            validityEnd.addEventListener('input', updateInstallments);
+            updateInstallments();
+        }
         const openAgreementFormButton = document.getElementById('openAgreementForm');
         const cancelAgreementFormButton = document.getElementById('cancelAgreementForm');
 
@@ -1159,28 +1277,11 @@ if (count($agreements) > 0) {
         const createModalBg = document.getElementById('createFunctionsModalBg');
         const createRows = document.getElementById('createFunctionsRows');
         const createHidden = document.getElementById('createFunctionsHidden');
-        const createPreview = document.getElementById('createFunctionsPreview');
+        const createCount = document.getElementById('createFunctionsCount');
         const openCreateModal = document.getElementById('openCreateFunctionsModal');
         const closeCreateModal = document.getElementById('closeCreateFunctionsModal');
         const addCreateRow = document.getElementById('addCreateFunctionRow');
         const saveCreateRows = document.getElementById('saveCreateFunctions');
-
-        function rebuildCreatePreview(values) {
-            createPreview.innerHTML = '';
-            if (values.length === 0) {
-                const p = document.createElement('p');
-                p.className = 'fn-empty';
-                p.textContent = 'Aun no agregas funciones.';
-                createPreview.appendChild(p);
-                return;
-            }
-            values.forEach((txt) => {
-                const chip = document.createElement('span');
-                chip.className = 'list-chip';
-                chip.textContent = txt;
-                createPreview.appendChild(chip);
-            });
-        }
 
         function syncCreateHidden(values) {
             createHidden.innerHTML = '';
@@ -1215,8 +1316,9 @@ if (count($agreements) > 0) {
             createModalBg.style.display = 'flex';
         }
 
-        if (openCreateModal && closeCreateModal && addCreateRow && saveCreateRows && createModalBg) {
+        if (openCreateModal && createCount && closeCreateModal && addCreateRow && saveCreateRows && createModalBg) {
             openCreateModal.addEventListener('click', openCreateFunctionsModal);
+            createCount.addEventListener('click', openCreateFunctionsModal);
             closeCreateModal.addEventListener('click', () => {
                 createModalBg.style.display = 'none';
             });
@@ -1226,7 +1328,10 @@ if (count($agreements) > 0) {
             saveCreateRows.addEventListener('click', () => {
                 const values = currentCreateValues();
                 syncCreateHidden(values);
-                rebuildCreatePreview(values);
+                createCount.textContent = values.length === 0 ? '' : (
+                    values.length === 1 ? '1 función agregada · Editar' : `${values.length} funciones agregadas · Editar`
+                );
+                createCount.style.display = values.length === 0 ? 'none' : '';
                 createModalBg.style.display = 'none';
             });
             createModalBg.addEventListener('click', (e) => {
@@ -1235,9 +1340,27 @@ if (count($agreements) > 0) {
                 }
             });
 
-            rebuildCreatePreview([]);
-            syncCreateHidden([]);
         }
+
+        const viewFunctionsDialog = document.getElementById('viewFunctionsDialog');
+        const viewFunctionsTitle = document.getElementById('viewFunctionsTitle');
+        const viewFunctionsList = document.getElementById('viewFunctionsList');
+        const viewFunctionsEmpty = document.getElementById('viewFunctionsEmpty');
+        document.querySelectorAll('.openViewFunctionsModal').forEach((button) => {
+            button.addEventListener('click', () => {
+                const source = button.closest('tr').querySelector('.openEditFunctionsModal');
+                const functions = JSON.parse(source.dataset.functions || '[]');
+                viewFunctionsList.hidden = functions.length === 0;
+                viewFunctionsEmpty.hidden = functions.length > 0;
+                viewFunctionsTitle.textContent = 'Funciones del convenio · ' + source.dataset.agreementNumber;
+                viewFunctionsList.replaceChildren(...functions.map((item) => {
+                    const entry = document.createElement('li');
+                    entry.textContent = item.text;
+                    return entry;
+                }));
+                viewFunctionsDialog.showModal();
+            });
+        });
 
         const editModalBg = document.getElementById('editFunctionsModalBg');
         const editRows = document.getElementById('editFunctionsRows');
@@ -1248,7 +1371,7 @@ if (count($agreements) > 0) {
         const addEditRow = document.getElementById('addEditFunctionRow');
 
         function addEditRowWithData(id, text) {
-            const row = createFunctionRow(text, id);
+            const row = createFunctionRow(text, id, true);
             row.bindForEdit();
             editRows.appendChild(row);
         }

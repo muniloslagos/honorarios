@@ -6,10 +6,53 @@ require_once __DIR__ . '/src/honorario_data.php';
 require_once __DIR__ . '/src/mailer.php';
 require_once __DIR__ . '/src/convenio_report_pdf.php';
 require_once __DIR__ . '/src/sgd_certificate.php';
+require_once __DIR__ . '/src/report_workflow_settings.php';
+require_once __DIR__ . '/src/report_period_dates.php';
 
 $authUser = requireRole(ROLE_HONORARIO);
+$_SESSION['boleta_extract_csrf'] ??= bin2hex(random_bytes(32));
+$_SESSION['report_annex_csrf'] ??= bin2hex(random_bytes(32));
+if (($_GET['action'] ?? '') === 'extract_boleta') {
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store');
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !hash_equals($_SESSION['boleta_extract_csrf'], (string) ($_POST['csrf'] ?? ''))) {
+        http_response_code(403);
+        echo '{}';
+        exit;
+    }
+    session_write_close();
+    $file = $_FILES['archivo'] ?? [];
+    $path = $file['tmp_name'] ?? '';
+    if (($file['error'] ?? null) !== UPLOAD_ERR_OK || !is_uploaded_file($path)
+        || ($file['size'] ?? 0) > 20 * 1024 * 1024 || file_get_contents($path, false, null, 0, 5) !== '%PDF-') {
+        http_response_code(422);
+        echo '{}';
+        exit;
+    }
+    $process = function_exists('proc_open') ? @proc_open([
+        envValue('BOLETA_PYTHON', 'python'), __DIR__ . '/src/boleta_ocr.py', $path, envValue('BOLETA_TESSERACT', 'tesseract'),
+    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a']], $pipes, null, null, ['bypass_shell' => true]) : false;
+    if (!is_resource($process)) {
+        http_response_code(503);
+        echo '{}';
+        exit;
+    }
+    fclose($pipes[0]);
+    $output = stream_get_contents($pipes[1], 8192);
+    fclose($pipes[1]);
+    $exitCode = proc_close($process);
+    $result = is_string($output) ? json_decode($output, true) : null;
+    if ($exitCode !== 0 || !is_array($result)) {
+        http_response_code(503);
+        echo '{}';
+    } else {
+        echo json_encode((object) $result);
+    }
+    exit;
+}
 $dbUser = ensureHonorarioDbUser($authUser);
 $pdo = db();
+$reportSgdEnabled = reportSgdSetting($pdo) ?? true;
 $sgdStorageReady = sgdStorageAvailable($pdo);
 
 $configuredDirectionName = '';
@@ -24,7 +67,16 @@ $success = '';
 $error = '';
 $showCreateForm = false;
 $selectedCreateSource = 'CONVENIO';
+$createReportRetry = [];
+$createReportValue = static function (string $field, string $default = '') use (&$createReportRetry): string {
+    $value = $createReportRetry[$field] ?? $default;
+    return htmlspecialchars(is_scalar($value) ? (string) $value : $default, ENT_QUOTES, 'UTF-8');
+};
 $selectedReportId = (int) ($_GET['report_id'] ?? 0);
+if (($_GET['print_report'] ?? '') === '1' && $selectedReportId > 0) {
+    $dateIssue = savedReportPeriodDateIssue($pdo, $selectedReportId, (int) $dbUser['id']);
+    if ($dateIssue !== '') { http_response_code(422); header('Content-Type: text/plain; charset=UTF-8'); exit($dateIssue); }
+}
 $wizardStep = max(1, min(4, (int) ($_GET['step'] ?? 2)));
 if ((string) ($_GET['notice'] ?? '') === 'activities_saved') {
     $success = 'Actividades y antecedentes de la boleta guardados correctamente.';
@@ -92,6 +144,11 @@ function buildSimplePdf(array $lines): string
     return $pdf;
 }
 
+function convenioActivitiesWithText(array $activities): array
+{
+    return array_filter($activities, static fn (array $activity): bool => trim((string) ($activity['activity_description'] ?? '')) !== '');
+}
+
 function prepareConvenioReportPdf(PDO $pdo, int $reportId, int $honorarioUserId): array
 {
     $reportStmt = $pdo->prepare("SELECT * FROM monthly_reports
@@ -121,7 +178,7 @@ function prepareConvenioReportPdf(PDO $pdo, int $reportId, int $honorarioUserId)
         throw new RuntimeException('Guarda las actividades antes de firmar el informe.');
     }
 
-    $pdf = buildConvenioReportPdf($report, $activities);
+    $pdf = buildConvenioReportPdf($report, convenioActivitiesWithText($activities));
     $dir = __DIR__ . '/uploads/reports/generated';
     if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
         throw new RuntimeException('No fue posible crear la carpeta de informes.');
@@ -156,8 +213,51 @@ function prepareConvenioReportPdf(PDO $pdo, int $reportId, int $honorarioUserId)
 
     return ['file_id' => $fileId, 'name' => $name];
 }
-if ((string) ($_GET['action'] ?? '') === 'preview_pdf' && $selectedReportId > 0) {
-    $reportPreviewStmt = $pdo->prepare('SELECT report_month, report_year, provider_name, profession_experience, supervision_unit, source_type, program_activity_text, decree_number_text, agreement_start_date, agreement_end_date, installment_number, boleta_number, boleta_date, boleta_amount
+if (($_GET['action'] ?? '') === 'preview_payment_certificate' && $selectedReportId > 0) {
+    $dateIssue = savedReportPeriodDateIssue($pdo, $selectedReportId, (int) $dbUser['id']);
+    if ($dateIssue !== '') { http_response_code(422); header('Content-Type: text/plain; charset=UTF-8'); exit($dateIssue); }
+    $certificateStmt = $pdo->prepare("SELECT r.*, u.full_name AS honorario_name, u.run AS honorario_run,
+        COALESCE(d.decree_date, r.decree_date) AS certificate_decree_date, dir.name AS direction_name, dir.mailbox_type
+        FROM monthly_reports r JOIN system_users u ON u.id=r.honorario_user_id
+        LEFT JOIN agreements a ON a.id=r.agreement_id LEFT JOIN decrees d ON d.id=a.decree_id
+        LEFT JOIN directions dir ON dir.id=r.direction_id
+        WHERE r.id=? AND r.honorario_user_id=?");
+    $certificateStmt->execute([$selectedReportId, $dbUser['id']]);
+    $paymentReport = $certificateStmt->fetch();
+    if (!$paymentReport) { http_response_code(404); exit('Informe no disponible.'); }
+    $directorName = '';
+    $directorRole = ($paymentReport['mailbox_type'] ?? '') === 'DEPARTAMENTO' ? 'Jefe(a)' : 'Director(a)';
+    $unit = trim((string) ($paymentReport['direction_name'] ?? $paymentReport['supervision_unit'] ?? ''));
+    $unit = preg_replace('/^(Dirección|Departamento)\s+(de\s+)?/iu', '', $unit) ?? $unit;
+    if ($unit !== '') $directorRole .= ' de ' . $unit;
+    if (!$reportSgdEnabled) {
+        $directorStmt = $pdo->prepare("SELECT u.full_name FROM director_directions dd
+            JOIN director_profiles p ON p.id=dd.director_profile_id AND p.is_active=1
+            JOIN system_users u ON u.id=p.system_user_id AND u.is_active=1 AND u.role='DIRECTOR'
+            WHERE dd.direction_id=? AND dd.assignment_type='PRINCIPAL' LIMIT 2");
+        $directorStmt->execute([(int) ($paymentReport['direction_id'] ?: $configuredDirectionId)]);
+        $directors = $directorStmt->fetchAll(PDO::FETCH_COLUMN);
+        if (count($directors) !== 1) {
+            http_response_code(422);
+            exit('Para imprimir el certificado, el administrador debe configurar un único director titular habilitado para esta dirección.');
+        }
+        $directorName = (string) $directors[0];
+    }
+    $certificatePdf = buildPaymentCertificatePreview($paymentReport, $directorName, $directorRole);
+    header('Content-Type: application/pdf');
+    header('Content-Disposition: inline; filename="certificado_pago_' . $selectedReportId . '.pdf"');
+    header('Cache-Control: private, no-store');
+    echo $certificatePdf;
+    exit;
+}
+
+if (in_array((string) ($_GET['action'] ?? ''), ['preview_pdf', 'preview_draft_pdf'], true) && $selectedReportId > 0) {
+    $livePreview = $_GET['action'] === 'preview_draft_pdf';
+    if ($livePreview && ($_SERVER['REQUEST_METHOD'] !== 'POST' || !hash_equals($_SESSION['report_annex_csrf'], (string) ($_POST['csrf'] ?? '')))) {
+        http_response_code(403);
+        exit('No se pudo autorizar la vista previa.');
+    }
+    $reportPreviewStmt = $pdo->prepare('SELECT agreement_id, status, report_month, report_year, provider_name, profession_experience, supervision_unit, source_type, program_activity_text, decree_number_text, agreement_start_date, agreement_end_date, installment_number, boleta_number, boleta_date, boleta_amount
                                         FROM monthly_reports
                                         WHERE id = :id AND honorario_user_id = :uid
                                         LIMIT 1');
@@ -182,6 +282,33 @@ if ((string) ($_GET['action'] ?? '') === 'preview_pdf' && $selectedReportId > 0)
                                          ORDER BY a.sort_order ASC, a.id ASC');
     $activityPreviewStmt->execute(['id' => $selectedReportId]);
     $activityRows = $activityPreviewStmt->fetchAll();
+    if ($livePreview) {
+        $draftTexts = $_POST['activity_texts'] ?? [];
+        if ($previewReport['source_type'] !== 'CONVENIO' || !in_array($previewReport['status'], ['BORRADOR', 'RECHAZADO'], true) || !is_array($draftTexts)) {
+            http_response_code(422);
+            exit('El informe no está disponible para previsualizar cambios.');
+        }
+        $draftFunctions = $pdo->prepare('SELECT function_text FROM agreement_functions WHERE agreement_id = ? ORDER BY sort_order, id');
+        $draftFunctions->execute([(int) $previewReport['agreement_id']]);
+        $activityRows = [];
+        foreach ($draftFunctions->fetchAll(PDO::FETCH_COLUMN) as $index => $functionText) {
+            $text = $draftTexts[$index] ?? '';
+            if (!is_string($text)) continue;
+            if (strlen($text) > 65535) {
+                http_response_code(422);
+                exit('Una de las actividades supera el tamaño permitido para la vista previa.');
+            }
+            $activityRows[] = ['function_title' => $functionText, 'activity_description' => $text];
+        }
+        foreach (['boleta_number', 'boleta_date'] as $key) {
+            if (isset($_POST[$key]) && is_string($_POST[$key])) $previewReport[$key] = substr($_POST[$key], 0, 100);
+        }
+        $amount = str_replace(',', '.', (string) ($_POST['boleta_amount'] ?? ''));
+        if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/D', $amount)) $previewReport['boleta_amount'] = $amount;
+        if ($amount === '') $previewReport['boleta_amount'] = null;
+        $previewReport['installment_number'] = (int) ($_POST['installment_number'] ?? $previewReport['installment_number']);
+        header('Cache-Control: private, no-store');
+    }
 
     $previewMonthNames = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
     $monthValue = (int) ($previewReport['report_month'] ?? 0);
@@ -221,7 +348,7 @@ if ((string) ($_GET['action'] ?? '') === 'preview_pdf' && $selectedReportId > 0)
     }
 
     $pdfContent = (string) ($previewReport['source_type'] ?? '') === 'CONVENIO'
-        ? buildConvenioReportPdf($previewReport, $activityRows)
+        ? buildConvenioReportPdf($previewReport, convenioActivitiesWithText($activityRows))
         : buildSimplePdf($lines);
     header('Content-Type: application/pdf');
     header('Content-Disposition: inline; filename="vista_previa_informe_' . $selectedReportId . '.pdf"');
@@ -270,6 +397,53 @@ if ((string) ($_GET['action'] ?? '') === 'view_uploaded_pdf') {
     readfile($resolvedPath);
     exit;
 }
+function sendVisualPdfPrintCopy(string $path): never
+{
+    $process = function_exists('proc_open') ? @proc_open([
+        envValue('BOLETA_PYTHON', 'python'), __DIR__ . '/src/pdf_print_copy.py', $path,
+    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a']], $pipes, null, null, ['bypass_shell' => true]) : false;
+    if (is_resource($process)) {
+        fclose($pipes[0]);
+        $pdf = stream_get_contents($pipes[1], 64 * 1024 * 1024 + 1);
+        fclose($pipes[1]);
+        $status = proc_close($process);
+        if ($status === 0 && is_string($pdf) && str_starts_with($pdf, '%PDF-')) {
+            header('Content-Type: application/pdf');
+            header('Cache-Control: private, no-store');
+            echo $pdf;
+            exit;
+        }
+    }
+    http_response_code(422);
+    header('Content-Type: text/plain; charset=UTF-8');
+    exit(match ($status ?? null) {
+        3 => 'El PDF requiere contraseña o no permite imprimir. Adjunta una versión autorizada para impresión.',
+        4 => 'El PDF supera el tamaño o el número de páginas permitidos para la copia de impresión.',
+        default => 'El servidor no pudo crear la copia de impresión del PDF protegido.',
+    });
+}
+
+if (($_GET['action'] ?? '') === 'view_annex_pdf' && $selectedReportId > 0) {
+    $annexStmt = $pdo->prepare("SELECT f.stored_path FROM monthly_report_files f JOIN monthly_reports r ON r.id = f.report_id
+        WHERE f.id = :fid AND r.id = :rid AND r.honorario_user_id = :uid AND f.file_type = 'OTRO'
+        AND f.stored_path LIKE 'uploads/anexos/%'");
+    $annexStmt->execute(['fid' => (int) ($_GET['file_id'] ?? 0), 'rid' => $selectedReportId, 'uid' => $dbUser['id']]);
+    $path = $annexStmt->fetchColumn();
+    $root = realpath(__DIR__ . '/uploads/anexos');
+    $resolved = $path ? realpath(__DIR__ . '/' . $path) : false;
+    if ($root === false || $resolved === false || !str_starts_with($resolved, $root . DIRECTORY_SEPARATOR) || !is_file($resolved)) {
+        http_response_code(404);
+        exit('Anexo no disponible.');
+    }
+    header('Content-Type: application/pdf');
+    if (!$reportSgdEnabled && ($_GET['visual_print_copy'] ?? '') === '1') sendVisualPdfPrintCopy($resolved);
+    header('Content-Disposition: inline; filename="anexo.pdf"');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store');
+    readfile($resolved);
+    exit;
+}
+
 if ((string) ($_GET['action'] ?? '') === 'view_document_pdf' && $selectedReportId > 0) {
     $documentType = strtoupper((string) ($_GET['type'] ?? ''));
     if (!in_array($documentType, ['REPORT', 'CERTIFICATE', 'BOLETA', 'DECREE', 'AGREEMENT'], true)) {
@@ -298,6 +472,7 @@ if ((string) ($_GET['action'] ?? '') === 'view_document_pdf' && $selectedReportI
         http_response_code(404); header('Content-Type: text/plain; charset=UTF-8'); echo 'Documento no disponible.'; exit;
     }
     header('Content-Type: application/pdf');
+    if (!$reportSgdEnabled && ($_GET['visual_print_copy'] ?? '') === '1') sendVisualPdfPrintCopy($resolved);
     header('Content-Disposition: inline; filename="' . strtolower($documentType) . '_' . $selectedReportId . '.pdf"');
     header('Content-Length: ' . filesize($resolved));
     header('X-Content-Type-Options: nosniff');
@@ -306,6 +481,7 @@ if ((string) ($_GET['action'] ?? '') === 'view_document_pdf' && $selectedReportI
 
 if ((string) ($_GET['action'] ?? '') === 'sgd_catalog') {
     try {
+        if (!$reportSgdEnabled) sgdJsonResponse(['ok' => false, 'message' => 'El envío a SGD está desactivado.'], 403);
         if (!sgdIsConfigured()) throw new RuntimeException('La integración con el SGD no está configurada en este servidor.');
         $reportId = (int) ($_GET['report_id'] ?? 0);
         $certificate = sgdReportDocument($pdo, $reportId, (int) $dbUser['id'], ($_GET['kind'] ?? '') === 'manual');
@@ -360,9 +536,12 @@ if ((string) ($_GET['action'] ?? '') === 'sgd_status') {
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array((string) ($_POST['action'] ?? ''), ['send_certificate_sgd','send_manual_to_director'], true)) {
     $submission = null;
     try {
+        if (!$reportSgdEnabled) sgdJsonResponse(['ok' => false, 'message' => 'El envío a SGD está desactivado.'], 403);
         $manual = $_POST['action'] === 'send_manual_to_director';
         if (!sgdIsConfigured()) throw new RuntimeException('La integración con el SGD no está configurada en este servidor.');
         $reportId = (int) ($_POST['report_id'] ?? 0);
+        $dateIssue = savedReportPeriodDateIssue($pdo, $reportId, (int) $dbUser['id']);
+        if ($dateIssue !== '') sgdJsonResponse(['ok' => false, 'message' => $dateIssue], 422);
         $mailboxId = trim((string) ($_POST['id_buzon'] ?? ''));
         $documentTypeId = trim((string) ($_POST['id_tipo_documento'] ?? ''));
         $matter = trim((string) ($_POST['materia'] ?? ''));
@@ -418,7 +597,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array((string) ($_POST['action']
     }
 }
 $agreementsStmt = $pdo->prepare("SELECT a.id, a.agreement_number, a.start_date, a.end_date, a.program_item, a.installments_total,
-                                        a.profession_experience, a.supervision_unit, d.decree_number,
+                                        a.profession_experience, a.supervision_unit, d.decree_number, a.pdf_path, d.pdf_path AS decree_pdf_path,
                                         (SELECT COALESCE(MAX(r.installment_number), 0) + 1
                                          FROM monthly_reports r
                                          WHERE r.agreement_id = a.id
@@ -507,7 +686,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new RuntimeException('Debes seleccionar convenio para este tipo de informe.');
                 }
 
-                $agreementFetch = $pdo->prepare('SELECT a.id, a.agreement_number, a.start_date, a.end_date, a.installments_total, a.program_item, a.profession_experience, a.supervision_unit, d.decree_number, d.decree_date
+                $agreementFetch = $pdo->prepare('SELECT a.id, a.agreement_number, a.agreement_date, a.start_date, a.end_date, a.installments_total, a.program_item, a.profession_experience, a.supervision_unit, d.decree_number, d.decree_date
                                                  FROM agreements a
                                                  LEFT JOIN decrees d ON d.id = a.decree_id
                                                  WHERE a.id = :id AND a.honorario_user_id = :uid LIMIT 1');
@@ -554,6 +733,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new RuntimeException('Ya existe un informe para ese convenio en el mes/anio indicado.');
                 }
             }
+
+            $dateIssue = reportPeriodDateIssue($year, $month, [
+                'del convenio' => $sourceType === 'CONVENIO' ? ($agreementRow['agreement_date'] ?? '') : $agreementDateManual,
+                'del decreto' => $decreeDate,
+                'de inicio de vigencia' => $startDate,
+            ]);
+            if ($dateIssue !== '') throw new RuntimeException($dateIssue);
 
             $insert = $pdo->prepare('INSERT INTO monthly_reports (
                 honorario_user_id,
@@ -844,7 +1030,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $missingStepTwoData = [];
                     if ($finalBoletaNumber === '') $missingStepTwoData[] = 'número de boleta';
                     if ($finalBoletaDate === '') $missingStepTwoData[] = 'fecha de boleta';
-                    if ($finalBoletaAmount === null || $finalBoletaAmount <= 0) $missingStepTwoData[] = 'valor líquido de la boleta';
+                    if ($finalBoletaAmount === null || $finalBoletaAmount <= 0) $missingStepTwoData[] = 'valor total de la boleta';
                     if ($missingStepTwoData !== []) {
                         throw new RuntimeException('Completa los antecedentes de la boleta: ' . implode(', ', $missingStepTwoData) . '.');
                     }
@@ -863,6 +1049,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Debes adjuntar el archivo PDF de la boleta para continuar.');
             }
             $previousBoletaPaths = [];
+            $newAnnexPaths = [];
+            $removedAnnexPaths = [];
             $pdo->beginTransaction();
             try {
                 $updateReport = $pdo->prepare('UPDATE monthly_reports SET
@@ -910,6 +1098,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $pdo->prepare('DELETE FROM monthly_report_activities WHERE report_id = :rid')->execute(['rid' => $reportId]);
 
                 if ($sourceType === 'CONVENIO' && $agreementId > 0) {
+                    $removeAnnexIds = $_POST['remove_annex_ids'] ?? [];
+                    if (is_array($removeAnnexIds) && $removeAnnexIds !== []) {
+                        if (!hash_equals($_SESSION['report_annex_csrf'], (string) ($_POST['annex_csrf'] ?? ''))) {
+                            throw new RuntimeException('La sesión del formulario venció. Vuelve a abrir el informe.');
+                        }
+                        $annexFilter = " WHERE report_id = :rid AND id = :fid AND file_type = 'OTRO' AND stored_path LIKE 'uploads/anexos/%'";
+                        $findAnnex = $pdo->prepare('SELECT stored_path FROM monthly_report_files' . $annexFilter . ' FOR UPDATE');
+                        $removeAnnex = $pdo->prepare('DELETE FROM monthly_report_files' . $annexFilter);
+                        foreach ($removeAnnexIds as $annexId) {
+                            $params = ['rid' => $reportId, 'fid' => (int) $annexId];
+                            $findAnnex->execute($params);
+                            $storedAnnexPath = $findAnnex->fetchColumn();
+                            $findAnnex->closeCursor();
+                            if ($storedAnnexPath !== false) {
+                                $removeAnnex->execute($params);
+                                $removedAnnexPaths[] = $storedAnnexPath;
+                            }
+                        }
+                    }
+                    $annexUploads = $_FILES['report_annexes'] ?? [];
+                    $insertAnnex = $pdo->prepare("INSERT INTO monthly_report_files (report_id, file_type, original_name, stored_path, mime_type, size_bytes)
+                        VALUES (:rid, 'OTRO', :name, :path, 'application/pdf', :size)");
+                    foreach (($annexUploads['error'] ?? []) as $i => $uploadError) {
+                        if ($uploadError === UPLOAD_ERR_NO_FILE) continue;
+                        $annexTmp = $annexUploads['tmp_name'][$i] ?? '';
+                        $annexSize = (int) ($annexUploads['size'][$i] ?? 0);
+                        if ($uploadError !== UPLOAD_ERR_OK || !is_uploaded_file($annexTmp) || $annexSize > 20 * 1024 * 1024
+                            || file_get_contents($annexTmp, false, null, 0, 5) !== '%PDF-') {
+                            throw new RuntimeException('Cada anexo debe ser un PDF de hasta 20 MB.');
+                        }
+                        $annex = uploadPdf(['error' => $uploadError, 'tmp_name' => $annexTmp, 'name' => $annexUploads['name'][$i]],
+                            'anexos/' . bin2hex(random_bytes(16)));
+                        $newAnnexPaths[] = $annex['stored_path'];
+                        $insertAnnex->execute(['rid' => $reportId, 'name' => $annex['original_name'], 'path' => $annex['stored_path'], 'size' => $annexSize]);
+                    }
                     $functionStmt = $pdo->prepare('SELECT id, function_text FROM agreement_functions WHERE agreement_id = :aid ORDER BY sort_order ASC, id ASC');
                     $functionStmt->execute(['aid' => $agreementId]);
                     $functions = $functionStmt->fetchAll();
@@ -927,9 +1150,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $inserted = 0;
                     foreach ($functions as $index => $fn) {
                         $text = isset($activityTexts[$index]) ? trim((string) $activityTexts[$index]) : '';
-                        if ($text === '' && !$saveDraftOnly) {
-                            throw new RuntimeException('Debes completar una actividad para cada funcion del convenio.');
-                        }
 
                         $insertActivity->execute([
                             'rid' => $reportId,
@@ -986,9 +1206,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($newBoletaAbsolutePath !== '' && is_file($newBoletaAbsolutePath)) {
                     @unlink($newBoletaAbsolutePath);
                 }
+                foreach ($newAnnexPaths as $annexPath) {
+                    @unlink(__DIR__ . '/' . $annexPath);
+                }
                 throw $txe;
             }
 
+            $annexRoot = realpath(__DIR__ . '/uploads/anexos');
+            foreach ($removedAnnexPaths as $storedAnnexPath) {
+                $resolvedAnnex = realpath(__DIR__ . '/' . $storedAnnexPath);
+                if ($annexRoot !== false && $resolvedAnnex !== false && str_starts_with($resolvedAnnex, $annexRoot . DIRECTORY_SEPARATOR) && is_file($resolvedAnnex)) {
+                    @unlink($resolvedAnnex);
+                }
+            }
             if ($boletaPdf !== null) {
                 $uploadsRoot = realpath(__DIR__ . DIRECTORY_SEPARATOR . 'uploads');
                 foreach ($previousBoletaPaths as $previousBoletaPath) {
@@ -1064,6 +1294,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $manualStmt->execute(['id'=>$reportId,'uid'=>$dbUser['id']]);
             $manualReport = $manualStmt->fetch();
             if ($manualReport === false) throw new RuntimeException('El informe manual ya no permite modificar sus documentos.');
+            $dateIssue = reportPeriodDateIssue((int) $manualReport['report_year'], (int) $manualReport['report_month'], [
+                'del convenio' => $manualAgreementDate,
+                'del decreto' => $manualDecreeDate !== '' ? $manualDecreeDate : ($manualReport['decree_date'] ?? ''),
+                'de inicio de vigencia' => $manualReport['agreement_start_date'],
+            ]);
+            if ($dateIssue !== '') throw new RuntimeException($dateIssue);
             $manualUploadErrors = [];
             $safeManualUpload = static function (array $file, string $directory, string $label) use (&$manualUploadErrors): ?array {
                 try {
@@ -1101,14 +1337,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $date = (string) ($manualReport['boleta_date'] ?? '');
             }
             if ($amountRaw !== '' && ($amount === null || !is_finite($amount) || $amount <= 0 || $amount > 999999999999.99)) {
-                $manualPostSaveError .= ' El valor líquido de la boleta no es válido.';
+                $manualPostSaveError .= ' El valor total de la boleta no es válido.';
                 $amount = $manualReport['boleta_amount'] !== null ? (float) $manualReport['boleta_amount'] : null;
             }
             if (!$saveManualDraftOnly) {
                 $missingManualDocuments = [];
                 if ($number === '') $missingManualDocuments[] = 'número de boleta';
                 if ($date === '') $missingManualDocuments[] = 'fecha de boleta';
-                if ($amount === null || $amount <= 0) $missingManualDocuments[] = 'valor líquido de la boleta';
+                if ($amount === null || $amount <= 0) $missingManualDocuments[] = 'valor total de la boleta';
                 if ($reportPdf === null && !($existingManualFileTypes['RESPALDO'] ?? false)) $missingManualDocuments[] = 'PDF del informe';
                 if ($decreePdf === null && !($existingManualFileTypes['DECRETO'] ?? false)) $missingManualDocuments[] = 'PDF del decreto';
                 if ($agreementPdf === null && !($existingManualFileTypes['CONVENIO_FIRMADO'] ?? false)) $missingManualDocuments[] = 'PDF del convenio';
@@ -1125,8 +1361,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (!in_array((string) $lock->fetchColumn(), ['BORRADOR','RECHAZADO'], true)) {
                     throw new RuntimeException('El informe ya fue enviado y no admite modificaciones.');
                 }
-                $pdo->prepare('UPDATE monthly_reports SET boleta_number=:number,boleta_date=:date,boleta_amount=:amount WHERE id=:id AND honorario_user_id=:uid')
-                    ->execute(['number'=>$number !== '' ? $number : null,'date'=>$date !== '' ? $date : null,'amount'=>$amount,'id'=>$reportId,'uid'=>$dbUser['id']]);
+                $pdo->prepare('UPDATE monthly_reports SET boleta_number=:number,boleta_date=:date,boleta_amount=:amount,decree_date=COALESCE(:decree_date,decree_date) WHERE id=:id AND honorario_user_id=:uid')
+                    ->execute(['number'=>$number !== '' ? $number : null,'date'=>$date !== '' ? $date : null,'amount'=>$amount,'decree_date'=>$manualDecreeDate !== '' ? $manualDecreeDate : null,'id'=>$reportId,'uid'=>$dbUser['id']]);
                 $manualUploads = [
                     ['file' => $reportPdf, 'type' => 'RESPALDO', 'input' => 'report_pdf'],
                     ['file' => $decreePdf, 'type' => 'DECRETO', 'input' => 'decree_pdf'],
@@ -1202,6 +1438,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             redirectTo('informe_mensual.php?report_id=' . $reportId . '&step=3&notice=manual_boleta_saved#reportWizard');
         } elseif ($action === 'send_signature_request') {
             $reportId = (int) ($_POST['report_id'] ?? 0);
+            $selectedReportId = $reportId;
+            if (!$reportSgdEnabled) throw new RuntimeException('El flujo de firma está en modo impresión. Vuelve a la revisión para abrir los PDF.');
+            $dateIssue = savedReportPeriodDateIssue($pdo, $reportId, (int) $dbUser['id']);
+            if ($dateIssue !== '') throw new RuntimeException($dateIssue);
             $fileId = (int) ($_POST['file_id'] ?? 0);
 
             $boletaRequirementStmt = $pdo->prepare("SELECT r.source_type, r.boleta_number, r.boleta_date, r.boleta_amount,
@@ -1227,7 +1467,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $missingBoletaData = [];
             if (trim((string) ($boletaRequirement['boleta_number'] ?? '')) === '') $missingBoletaData[] = 'número de boleta';
             if (trim((string) ($boletaRequirement['boleta_date'] ?? '')) === '') $missingBoletaData[] = 'fecha de boleta';
-            if ((float) ($boletaRequirement['boleta_amount'] ?? 0) <= 0) $missingBoletaData[] = 'valor líquido de la boleta';
+            if ((float) ($boletaRequirement['boleta_amount'] ?? 0) <= 0) $missingBoletaData[] = 'valor total de la boleta';
             if ((int) ($boletaRequirement['has_boleta_pdf'] ?? 0) !== 1) $missingBoletaData[] = 'archivo PDF de la boleta';
             if ($missingBoletaData !== []) {
                 throw new RuntimeException('Antes de firmar debes completar: ' . implode(', ', $missingBoletaData) . '. Guarda nuevamente el informe y luego intenta firmar.');
@@ -1486,6 +1726,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'create_report') {
             $showCreateForm = true;
             $selectedCreateSource = $sourceType ?? $selectedCreateSource;
+            if ($selectedCreateSource === 'CONVENIO') {
+                $createReportRetry = $_POST;
+            }
         } elseif ($action === 'save_activities' || $action === 'save_manual_boleta') {
             $wizardStep = 2;
         } elseif ($action === 'send_signature_request') {
@@ -1966,6 +2209,25 @@ function statusBadge(string $s): string
             flex: 1;
             min-height: 0;
             overflow: hidden;
+        }
+        .pdf-document-nav {
+            flex: 0 0 min(25%, 215px);
+            min-width: 0;
+            padding: 12px;
+            overflow: auto;
+            border-right: 1px solid var(--border);
+            background: #f6fafc;
+        }
+        .pdf-document-nav[hidden] { display: none; }
+        .pdf-document-nav-list { display: grid; gap: 6px; margin: 8px 0 12px; }
+        .pdf-document-nav-list button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+        .pdf-document-nav-list button[aria-current="true"] { background: #e2f2f5; border-color: #087286; color: #075665; }
+        .pdf-document-nav-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+        @media (max-width: 640px) {
+            .pdf-preview-body:has(.pdf-document-nav:not([hidden])) { flex-direction: column; }
+            .pdf-document-nav { flex: 0 0 auto; max-height: 34%; border-right: 0; border-bottom: 1px solid var(--border); }
+            .pdf-document-nav-list { display: flex; overflow-x: auto; }
+            .pdf-document-nav-list button { flex: 0 0 auto; width: auto; max-width: 165px; }
         }
         .pdf-preview-footer {
             display: none;
@@ -2515,6 +2777,26 @@ function statusBadge(string $s): string
             display: grid;
             gap: 8px;
         }
+        .report-action-buttons {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .report-action-buttons form { margin: 0; }
+        .annex-drop { border: 1px dashed var(--border); border-radius: 10px; padding: 14px; background: #f6fafc; }
+        .annex-drop.is-dragging { border-color: #087286; background: #e8f6f8; }
+        .annex-drop [hidden], .annex-files [hidden] { display: none !important; }
+        .annex-drop button { align-self: flex-start; }
+        #annexErrors { color: #a32523; white-space: pre-line; }
+        #annexErrors:empty, .annex-files:empty { display: none; }
+        .annex-files { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; }
+        .annex-file { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; border: 1px solid var(--border); padding: 8px 10px; border-radius: 8px; }
+        .annex-details { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+        .annex-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+        .review-document-list { display: grid; gap: 8px; width: min(100%, 520px); padding-left: 1.75rem; margin: 12px 0; }
+        .review-document-icon { width: 20px; height: 20px; color: #087286; flex: 0 0 20px; }
+        .review-document-label { display: flex; align-items: center; gap: 8px; }
         .action-box {
             border: 1px solid var(--border);
             border-radius: var(--radius-sm);
@@ -2622,8 +2904,8 @@ function statusBadge(string $s): string
             <p class="sidebar-subtitle">Panel del perfil Honorario</p>
             <nav class="sidebar-menu" aria-label="Menu principal">
                 <a class="sidebar-link" href="dashboard.php">Inicio <span class="sidebar-tag">Home</span></a>
-                <a class="sidebar-link" href="convenios.php">Mis convenios <span class="sidebar-tag">Activo</span></a>
                 <a class="sidebar-link" href="decretos.php">Mis decretos <span class="sidebar-tag">Activo</span></a>
+                <a class="sidebar-link" href="convenios.php">Mis convenios <span class="sidebar-tag">Activo</span></a>
                 <a class="sidebar-link active" href="informe_mensual.php">Informe mensual <span class="sidebar-tag">Prioridad</span></a>
                 <a class="sidebar-link" href="#">Carga PDF firmado <span class="sidebar-tag">Prox.</span></a>
                 <a class="sidebar-link" href="#">Historial <span class="sidebar-tag">Prox.</span></a>
@@ -2696,7 +2978,7 @@ function statusBadge(string $s): string
                     </div>
                     <div class="report-wizard-step">
                         <span class="report-wizard-number">4</span>
-                        <span class="report-wizard-label"><strong id="createWizardStepFourTitle">Firmar y enviar</strong><small id="createWizardStepFourSubtitle">Envío al director</small></span>
+                        <span class="report-wizard-label"><strong id="createWizardStepFourTitle"><?php echo $reportSgdEnabled ? 'Firmar y enviar' : 'Imprimir'; ?></strong><small id="createWizardStepFourSubtitle"><?php echo $reportSgdEnabled ? 'Envío al director' : 'Informe y certificado'; ?></small></span>
                     </div>
                 </div>
                 <form method="post" enctype="multipart/form-data" id="reportForm">
@@ -2708,7 +2990,7 @@ function statusBadge(string $s): string
                             <label>Mes</label>
                             <select name="report_month" required>
                                 <?php for ($m = 1; $m <= 12; $m++): ?>
-                                    <option value="<?php echo $m; ?>" <?php echo $m === (int) date('n') ? 'selected' : ''; ?>>
+                                    <option value="<?php echo $m; ?>" <?php echo $m === (int) $createReportValue('report_month', date('n')) ? 'selected' : ''; ?>>
                                         <?php echo $monthNames[$m]; ?>
                                     </option>
                                 <?php endfor; ?>
@@ -2716,15 +2998,15 @@ function statusBadge(string $s): string
                         </div>
                         <div class="field">
                             <label>Año</label>
-                            <input type="number" min="2020" max="2100" name="report_year" required value="<?php echo (int) date('Y'); ?>">
+                            <input type="number" min="2020" max="2100" name="report_year" required value="<?php echo $createReportValue('report_year', date('Y')); ?>">
                         </div>
                         <div class="field">
                             <label>Nombre del prestador</label>
-                            <input name="provider_name" required value="<?php echo htmlspecialchars((string) $dbUser['full_name'], ENT_QUOTES, 'UTF-8'); ?>">
+                            <input name="provider_name" required value="<?php echo $createReportValue('provider_name', (string) $dbUser['full_name']); ?>">
                         </div>
                         <div class="field">
                             <label>Profesión / Oficio / Experiencia</label>
-                            <input name="profession_experience" required value="<?php echo htmlspecialchars((string) ($dbUser['profession_experience'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>">
+                            <input name="profession_experience" required value="<?php echo $createReportValue('profession_experience', (string) ($dbUser['profession_experience'] ?? '')); ?>">
                         </div>
                         <div class="field">
                             <label>Dirección o unidad de supervisión</label>
@@ -2750,6 +3032,7 @@ function statusBadge(string $s): string
                                 <?php foreach ($activeAgreements as $a): ?>
                                     <option
                                         value="<?php echo (int) $a['id']; ?>"
+                                        <?php echo (int) $a['id'] === (int) $createReportValue('agreement_id') ? 'selected' : ''; ?>
                                         data-program="<?php echo htmlspecialchars((string) $a['program_item'], ENT_QUOTES, 'UTF-8'); ?>"
                                         data-profession="<?php echo htmlspecialchars((string) ($a['profession_experience'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
                                         data-supervision="<?php echo htmlspecialchars((string) ($a['supervision_unit'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
@@ -2766,11 +3049,11 @@ function statusBadge(string $s): string
                         </div>
                         <div class="field">
                             <label>N° decreto aprobatorio</label>
-                            <input name="decree_number_text" id="decreeInput" placeholder="Ej: DEC-2026-101">
+                            <input name="decree_number_text" id="decreeInput" placeholder="Ej: DEC-2026-101" value="<?php echo $createReportValue('decree_number_text'); ?>">
                         </div>
                         <div class="field">
                             <label>N° cuota (si aplica)</label>
-                            <input type="number" min="1" name="installment_number" id="installmentInput" placeholder="Ej: 3">
+                            <input type="number" min="1" name="installment_number" id="installmentInput" placeholder="Ej: 3" value="<?php echo $createReportValue('installment_number'); ?>">
                         </div>
                         <div class="field manual-create-boleta-field" style="display:none;">
                             <label>N° boleta</label>
@@ -2781,8 +3064,9 @@ function statusBadge(string $s): string
                             <input type="date" name="boleta_date" id="boletaDateInput">
                         </div>
                         <div class="field manual-create-boleta-field" style="display:none;">
-                            <label>Valor líquido de la boleta</label>
+                            <label>Valor total de la boleta</label>
                             <input type="number" min="0" step="1" name="boleta_amount" id="boletaAmountInput" placeholder="Ej: 805125">
+                            <small>El valor total incluye el impuesto.</small>
                         </div>
                     </div>
 
@@ -2848,15 +3132,15 @@ function statusBadge(string $s): string
                     <div class="field-group field-group-4">
                         <div class="field col-span-2">
                             <label>Programa, convenio y/o actividad</label>
-                            <textarea name="program_activity_text" id="programInput" required placeholder="Describe el programa o actividad principal..."></textarea>
+                            <textarea name="program_activity_text" id="programInput" required placeholder="Describe el programa o actividad principal..."><?php echo $createReportValue('program_activity_text'); ?></textarea>
                         </div>
                         <div class="field">
-                            <label>Vigencia inicio</label>
-                            <input type="date" name="agreement_start_date" id="startInput" required>
+                            <label>Fecha Inicio</label>
+                            <input type="date" name="agreement_start_date" id="startInput" required value="<?php echo $createReportValue('agreement_start_date'); ?>">
                         </div>
                         <div class="field">
-                            <label>Vigencia fin</label>
-                            <input type="date" name="agreement_end_date" id="endInput" required>
+                            <label>Fecha Fin</label>
+                            <input type="date" name="agreement_end_date" id="endInput" required value="<?php echo $createReportValue('agreement_end_date'); ?>">
                         </div>
                     </div>
 
@@ -2932,9 +3216,20 @@ function statusBadge(string $s): string
                         <h3 id="pdfPreviewTitle">Informe</h3>
                         <p>Documento PDF cargado.</p>
                     </div>
-                    <button class="modal-close" type="button" id="closePdfPreviewModal" aria-label="Cerrar vista previa">×</button>
+                    <div class="report-action-buttons">
+                        <a class="btn btn-ghost btn-sm" id="downloadPrintPackage" style="display:none">Descargar PDF</a>
+                        <button class="modal-close" type="button" id="closePdfPreviewModal" aria-label="Cerrar vista previa">×</button>
+                    </div>
                 </div>
                 <div class="pdf-preview-body">
+                    <nav class="pdf-document-nav" id="pdfDocumentNav" aria-label="Documentos del informe" hidden>
+                        <strong>Documentos</strong>
+                        <div class="pdf-document-nav-list" id="pdfDocumentNavList"></div>
+                        <div class="pdf-document-nav-controls">
+                            <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentPrevious">← Anterior</button>
+                            <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentNext">Siguiente →</button>
+                        </div>
+                    </nav>
                     <iframe class="pdf-preview-frame" id="pdfPreviewFrame" title="Vista previa del informe PDF"></iframe>
                 </div>
                 <div class="pdf-preview-footer" id="pdfPreviewFooter">
@@ -2956,6 +3251,13 @@ function statusBadge(string $s): string
         <?php
             $selectedReport = $reportsById[$selectedReportId];
             $selectedIsConvenio = (string) ($selectedReport['source_type'] ?? '') === 'CONVENIO';
+            $selectedAnnexes = [];
+            if ($selectedIsConvenio) {
+                $annexesStmt = $pdo->prepare("SELECT id, original_name, size_bytes FROM monthly_report_files
+                    WHERE report_id = :rid AND file_type = 'OTRO' AND stored_path LIKE 'uploads/anexos/%' ORDER BY id");
+                $annexesStmt->execute(['rid' => $selectedReportId]);
+                $selectedAnnexes = $annexesStmt->fetchAll();
+            }
             $selectedAgreementId = (int) ($selectedReport['agreement_id'] ?? 0);
             $selectedAgreement = $selectedAgreementId > 0 ? ($agreementById[$selectedAgreementId] ?? null) : null;
             $selectedFunctions = $selectedAgreementId > 0 ? ($agreementFunctionsMap[$selectedAgreementId] ?? []) : [];
@@ -2966,7 +3268,7 @@ function statusBadge(string $s): string
             $selectedMissingBoletaFields = [];
             if (trim((string) ($selectedReport['boleta_number'] ?? '')) === '') $selectedMissingBoletaFields[] = 'número de boleta';
             if (trim((string) ($selectedReport['boleta_date'] ?? '')) === '') $selectedMissingBoletaFields[] = 'fecha de boleta';
-            if ((float) ($selectedReport['boleta_amount'] ?? 0) <= 0) $selectedMissingBoletaFields[] = 'valor líquido de la boleta';
+            if ((float) ($selectedReport['boleta_amount'] ?? 0) <= 0) $selectedMissingBoletaFields[] = 'valor total de la boleta';
             if ($selectedBoletaFile === null) $selectedMissingBoletaFields[] = 'archivo PDF de la boleta';
             if (!$selectedIsConvenio && $selectedManualAgreementFile === null) $selectedMissingBoletaFields[] = 'archivo PDF del convenio';
             if (!$selectedIsConvenio && $selectedManualDecreeFile === null) $selectedMissingBoletaFields[] = 'archivo PDF del decreto';
@@ -2976,9 +3278,9 @@ function statusBadge(string $s): string
             $selectedActivitiesComplete = !$selectedIsConvenio || (
                 count($selectedFunctions) > 0
                 && count($selectedActivities) === count($selectedFunctions)
-                && count(array_filter($selectedActivities, static fn (array $activity): bool => trim((string) ($activity['activity_description'] ?? '')) !== '')) === count($selectedFunctions)
             );
-            $selectedReadyForReview = $selectedActivitiesComplete
+            $selectedDateIssue = savedReportPeriodDateIssue($pdo, $selectedReportId, (int) $dbUser['id']);
+            $selectedReadyForReview = $selectedDateIssue === '' && $selectedActivitiesComplete
                 && $selectedMissingBoletaFields === []
                 && ($selectedIsConvenio || ($selectedReportPdf !== null && $selectedManualAgreementFile !== null && $selectedManualDecreeFile !== null));
             $selectedAgreementNumber = $selectedIsConvenio ? (string) ($selectedAgreement['agreement_number'] ?? 'Convenio asociado') : 'Informe manual';
@@ -3005,7 +3307,7 @@ function statusBadge(string $s): string
                     </a>
                     <a class="report-wizard-step<?php echo $wizardStep === 4 ? ' is-active' : ''; ?>" href="?report_id=<?php echo (int) $selectedReportId; ?>&amp;step=4#reportWizard">
                         <span class="report-wizard-number">4</span>
-                        <span class="report-wizard-label"><strong><?php echo $selectedIsConvenio ? 'Firmar y enviar' : 'Enviar al director'; ?></strong><small><?php echo $selectedIsConvenio ? 'Enviar enlace de firma' : 'El informe ya está firmado'; ?></small></span>
+                        <span class="report-wizard-label"><strong><?php echo !$reportSgdEnabled ? 'Imprimir' : ($selectedIsConvenio ? 'Firmar y enviar' : 'Enviar al director'); ?></strong><small><?php echo !$reportSgdEnabled ? 'Informe y certificado' : ($selectedIsConvenio ? 'Enviar enlace de firma' : 'El informe ya está firmado'); ?></small></span>
                     </a>
                 </div>
 
@@ -3049,8 +3351,9 @@ function statusBadge(string $s): string
                             <input type="date" name="boleta_date" required value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_date'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>">
                         </div>
                         <div class="field">
-                            <label>Valor líquido de la boleta</label>
+                            <label>Valor total de la boleta</label>
                             <input type="number" min="1" step="1" name="boleta_amount" required value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_amount'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" placeholder="Ej: 805125">
+                            <small>El valor total incluye el impuesto.</small>
                         </div>
                         <div class="field">
                             <label>Archivo de la boleta (PDF)</label>
@@ -3058,29 +3361,57 @@ function statusBadge(string $s): string
                                 <p class="form-footer-note" style="margin:0 0 8px;">Archivo cargado: <?php echo htmlspecialchars((string) $selectedBoletaFile['original_name'], ENT_QUOTES, 'UTF-8'); ?></p>
                             <?php endif; ?>
                             <input type="file" name="boleta_pdf" accept="application/pdf" <?php echo $selectedBoletaFile === null ? 'required' : ''; ?>>
-                            <small><?php echo $selectedBoletaFile !== null ? 'Selecciona un PDF solo si deseas reemplazar la boleta.' : 'Debe estar adjunto antes de enviar el informe a firma.'; ?></small>
+                            <?php if ($selectedBoletaFile !== null): ?>
+                                <small>Selecciona un PDF solo si deseas reemplazar la boleta.</small>
+                            <?php endif; ?>
                         </div>
                     </div>
 
-                    <p class="form-section-title">Funciones y actividades realizadas</p>
+                    <p class="form-section-title">Actividades realizadas</p>
                     <?php if (count($selectedFunctions) > 0): ?>
                         <div class="activity-field-stack">
                             <?php foreach ($selectedFunctions as $index => $fn): ?>
                                 <div class="field">
                                     <label><?php echo htmlspecialchars((string) $fn['text'], ENT_QUOTES, 'UTF-8'); ?></label>
-                                    <textarea class="activity-textarea" name="activity_texts[]" required><?php echo htmlspecialchars((string) (($selectedActivities[$index]['activity_description'] ?? '')), ENT_QUOTES, 'UTF-8'); ?></textarea>
+                                    <textarea class="activity-textarea" name="activity_texts[]"><?php echo htmlspecialchars((string) (($selectedActivities[$index]['activity_description'] ?? '')), ENT_QUOTES, 'UTF-8'); ?></textarea>
                                 </div>
                             <?php endforeach; ?>
                         </div>
+                        <p class="form-hint">Si durante el mes no realizaste actividades relacionadas con una función, deja su campo vacío. Esa función no aparecerá en el informe.</p>
                     <?php else: ?>
                         <div class="alert alert-err">El convenio seleccionado no tiene funciones configuradas.</div>
                     <?php endif; ?>
 
+                    <p class="form-section-title">Anexos (opcionales)</p>
+                    <div class="field annex-drop" id="annexDrop">
+                        <label for="reportAnnexes" id="annexLabel">Adjuntar anexos en PDF</label>
+                        <input type="file" id="reportAnnexes" name="report_annexes[]" accept="application/pdf" multiple>
+                        <button class="btn btn-ghost btn-sm" type="button" id="addAnnexFiles" hidden>Agregar PDF</button>
+                        <small id="annexHint">Puedes seleccionar varios PDF, de hasta 20 MB cada uno.</small>
+                    </div>
+                    <input type="hidden" name="annex_csrf" value="<?php echo htmlspecialchars($_SESSION['report_annex_csrf'], ENT_QUOTES, 'UTF-8'); ?>">
+                    <p id="annexErrors" role="status"></p>
+                    <ul class="annex-files" id="annexFiles">
+                        <?php foreach ($selectedAnnexes as $annex): ?>
+                            <li class="annex-file">
+                                <div class="annex-details">
+                                    <strong><?php echo htmlspecialchars((string) $annex['original_name'], ENT_QUOTES, 'UTF-8'); ?></strong>
+                                    <small><?php echo number_format((int) $annex['size_bytes'] / 1024, 1, ',', '.'); ?> KB · <span data-annex-state>Guardado</span></small>
+                                </div>
+                                <div class="annex-buttons">
+                                    <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="?action=view_annex_pdf&amp;report_id=<?php echo $selectedReportId; ?>&amp;file_id=<?php echo (int) $annex['id']; ?>">Ver</button>
+                                    <button class="btn btn-ghost btn-sm" type="button" data-remove-annex hidden>Quitar</button>
+                                </div>
+                                <input type="hidden" name="remove_annex_ids[]" value="<?php echo (int) $annex['id']; ?>" disabled>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
                     <div class="form-footer" style="align-items:center;">
                         <button class="btn btn-ghost" type="submit" name="wizard_submit" value="save" formnovalidate>
-                            Guardar
+                            Guardar Borrador
                         </button>
                         <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
+                            <button class="btn btn-ghost" type="button" id="previewConvenioDraft">Vista previa del informe</button>
                             <a class="btn btn-ghost" href="dashboard.php" title="Volver a la portada">Cerrar</a>
                             <button class="btn" type="submit" name="wizard_submit" value="continue">
                                 Continuar
@@ -3132,8 +3463,9 @@ function statusBadge(string $s): string
                             <input type="date" name="boleta_date" value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_date'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>">
                         </div>
                         <div class="field">
-                            <label>Valor líquido de la boleta</label>
+                            <label>Valor total de la boleta</label>
                             <input type="number" min="1" step="1" name="boleta_amount" value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_amount'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" placeholder="Ej: 805125">
+                            <small>El valor total incluye el impuesto.</small>
                         </div>
                     </div>
                     <?php $restoreManualProfileFields = $error !== '' && ($_POST['action'] ?? '') === 'save_manual_boleta' && isset($_POST['save_profile_records']); ?>
@@ -3153,7 +3485,7 @@ function statusBadge(string $s): string
                         </div>
                     </div>
                     <div class="form-footer" style="align-items:center;">
-                        <button class="btn btn-ghost" type="submit" name="wizard_submit" value="save" formnovalidate>Guardar</button>
+                        <button class="btn btn-ghost" type="submit" name="wizard_submit" value="save" formnovalidate>Guardar Borrador</button>
                         <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
                             <a class="btn btn-ghost" href="dashboard.php" title="Volver a la portada">Cerrar</a>
                             <button class="btn" type="submit" name="wizard_submit" value="continue" formnovalidate>Continuar</button>
@@ -3171,14 +3503,14 @@ function statusBadge(string $s): string
                                 <div class="wizard-summary-item"><span><?php echo $selectedIsConvenio ? 'Convenio' : 'Modalidad'; ?></span><strong><?php echo htmlspecialchars($selectedAgreementNumber, ENT_QUOTES, 'UTF-8'); ?></strong></div>
                                 <div class="wizard-summary-item"><span>Dirección</span><strong><?php echo htmlspecialchars((string) $selectedReport['supervision_unit'], ENT_QUOTES, 'UTF-8'); ?></strong></div>
                                 <div class="wizard-summary-item"><span>Boleta</span><strong>N.º <?php echo htmlspecialchars((string) ($selectedReport['boleta_number'] ?? 'Pendiente'), ENT_QUOTES, 'UTF-8'); ?></strong></div>
-                                <div class="wizard-summary-item"><span>Valor líquido</span><strong>$<?php echo number_format((float) ($selectedReport['boleta_amount'] ?? 0), 0, ',', '.'); ?></strong></div>
+                                <div class="wizard-summary-item"><span>Valor total</span><strong>$<?php echo number_format((float) ($selectedReport['boleta_amount'] ?? 0), 0, ',', '.'); ?></strong></div>
                             </div>
                         </section>
                         <section class="wizard-review-panel">
                             <h3>Validación</h3>
                             <ul class="wizard-check-list">
                                 <?php if ($selectedIsConvenio): ?>
-                                    <li><span class="wizard-check-icon<?php echo $selectedActivitiesComplete ? '' : ' is-missing'; ?>"><?php echo $selectedActivitiesComplete ? '✓' : '!'; ?></span><span><?php echo $selectedActivitiesComplete ? 'Todas las actividades están completas.' : 'Faltan actividades por completar.'; ?></span></li>
+                                    <li><span class="wizard-check-icon<?php echo $selectedActivitiesComplete ? '' : ' is-missing'; ?>"><?php echo $selectedActivitiesComplete ? '✓' : '!'; ?></span><span><?php echo $selectedActivitiesComplete ? 'Etapa de actividades guardada.' : 'Guarda la etapa de actividades antes de continuar.'; ?></span></li>
                                 <?php else: ?>
                                     <li><span class="wizard-check-icon<?php echo $selectedReportPdf !== null ? '' : ' is-missing'; ?>"><?php echo $selectedReportPdf !== null ? '✓' : '!'; ?></span><span>Archivo PDF del informe manual firmado.</span></li>
                                     <li><span class="wizard-check-icon<?php echo $selectedManualDecreeFile !== null ? '' : ' is-missing'; ?>"><?php echo $selectedManualDecreeFile !== null ? '✓' : '!'; ?></span><span>Archivo PDF del decreto.</span></li>
@@ -3186,29 +3518,66 @@ function statusBadge(string $s): string
                                 <?php endif; ?>
                                 <?php $selectedHasBoletaIdentity = trim((string) ($selectedReport['boleta_number'] ?? '')) !== '' && trim((string) ($selectedReport['boleta_date'] ?? '')) !== ''; ?>
                                 <li><span class="wizard-check-icon<?php echo $selectedHasBoletaIdentity ? '' : ' is-missing'; ?>"><?php echo $selectedHasBoletaIdentity ? '✓' : '!'; ?></span><span>Número y fecha de la boleta.</span></li>
-                                <li><span class="wizard-check-icon<?php echo (float) ($selectedReport['boleta_amount'] ?? 0) > 0 ? '' : ' is-missing'; ?>"><?php echo (float) ($selectedReport['boleta_amount'] ?? 0) > 0 ? '✓' : '!'; ?></span><span>Valor líquido de la boleta.</span></li>
+                                <li><span class="wizard-check-icon<?php echo (float) ($selectedReport['boleta_amount'] ?? 0) > 0 ? '' : ' is-missing'; ?>"><?php echo (float) ($selectedReport['boleta_amount'] ?? 0) > 0 ? '✓' : '!'; ?></span><span>Valor total de la boleta.</span></li>
                                 <li><span class="wizard-check-icon<?php echo $selectedBoletaFile !== null ? '' : ' is-missing'; ?>"><?php echo $selectedBoletaFile !== null ? '✓' : '!'; ?></span><span>Archivo PDF de la boleta.</span></li>
                             </ul>
                         </section>
                     </div>
-                    <?php if (!$selectedIsConvenio): ?>
-                    <section class="wizard-review-panel" style="margin-top:18px;">
-                        <h3>Revisar documentos</h3>
-                        <div class="uploaded-pdf-actions" style="justify-content:flex-start;flex-wrap:wrap;">
-                            <button class="btn btn-ghost" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=REPORT&amp;report_id=<?php echo (int) $selectedReportId; ?>">Ver informe</button>
-                            <button class="btn btn-ghost" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=DECREE&amp;report_id=<?php echo (int) $selectedReportId; ?>">Ver decreto</button>
-                            <button class="btn btn-ghost" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=AGREEMENT&amp;report_id=<?php echo (int) $selectedReportId; ?>">Ver convenio</button>
-                            <button class="btn btn-ghost" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=BOLETA&amp;report_id=<?php echo (int) $selectedReportId; ?>">Ver boleta</button>
-                            <button class="btn" type="button" data-preview-manual-bundle="<?php echo (int) $selectedReportId; ?>">Ver todos agrupados</button>
-                        </div>
+                    <?php
+                        $reviewDocuments = [
+                            ['Informe', $selectedIsConvenio ? 'preview_pdf' : 'view_document_pdf&type=REPORT', $selectedIsConvenio || $selectedReportPdf !== null, 'M6 3h9l4 4v14H6z M14 3v5h5 M9 12h7 M9 16h7'],
+                            ['Boleta', 'view_document_pdf&type=BOLETA', $selectedBoletaFile !== null, 'M5 3h14v18l-3-2-4 2-4-2-3 2z M8 8h8 M8 12h8 M8 16h4'],
+                            ['Decreto', 'view_document_pdf&type=DECREE', $selectedIsConvenio ? !empty($selectedAgreement['decree_pdf_path']) : $selectedManualDecreeFile !== null, 'M6 3h12v13H6z M9 7h6 M9 10h6 M10 16v5l2-2 2 2v-5'],
+                            ['Convenio', 'view_document_pdf&type=AGREEMENT', $selectedIsConvenio ? !empty($selectedAgreement['pdf_path']) : $selectedManualAgreementFile !== null, 'M4 5h7c2 0 3 1 3 3v12c-1-2-2-2-4-2H4z M14 8c0-2 1-3 3-3h4v13h-4c-1 0-2 1-3 2'],
+                            ['Anexos', '', false, 'M8 12l6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l8-8 M7 15l7-7'],
+                        ];
+                    ?>
+                    <section aria-labelledby="reviewDocumentsTitle">
+                        <h3 class="form-section-title" id="reviewDocumentsTitle">Documentos del informe</h3>
+                        <ol class="review-document-list">
+                        <?php foreach ($reviewDocuments as [$label, $documentAction, $available, $icon]): ?>
+                        <li>
+                            <div class="annex-file">
+                                <strong class="review-document-label">
+                                    <svg class="review-document-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="<?php echo $icon; ?>"/></svg>
+                                    <?php echo $label; ?><?php if ($documentAction === '') echo ' (' . count($selectedAnnexes) . ')'; ?>
+                                </strong>
+                                <?php if ($available): ?>
+                                    <button class="btn btn-ghost btn-sm" type="button" aria-label="Ver <?php echo $label; ?>" data-review-document="<?php echo $label; ?>" data-preview-pdf="<?php echo htmlspecialchars('?action=' . $documentAction . '&report_id=' . $selectedReportId, ENT_QUOTES, 'UTF-8'); ?>">Ver</button>
+                                <?php elseif ($documentAction !== ''): ?>
+                                    <small>Sin PDF adjunto</small>
+                                <?php elseif (!$selectedAnnexes): ?>
+                                    <small>Sin anexos</small>
+                                <?php endif; ?>
+                            </div>
+                            <?php if ($documentAction === '' && $selectedAnnexes): ?>
+                            <ul class="annex-files">
+                                <?php foreach ($selectedAnnexes as $annex): ?>
+                                    <?php $annexName = htmlspecialchars((string) $annex['original_name'], ENT_QUOTES, 'UTF-8'); ?>
+                                    <li class="annex-file">
+                                        <div class="annex-details">
+                                            <strong><?php echo $annexName; ?></strong>
+                                            <small><?php echo number_format((int) $annex['size_bytes'] / 1024, 1, ',', '.'); ?> KB</small>
+                                        </div>
+                                        <button class="btn btn-ghost btn-sm" type="button" aria-label="Ver anexo: <?php echo $annexName; ?>" data-review-document="Anexo: <?php echo $annexName; ?>" data-preview-pdf="?action=view_annex_pdf&amp;report_id=<?php echo $selectedReportId; ?>&amp;file_id=<?php echo (int) $annex['id']; ?>">Ver</button>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                            <?php endif; ?>
+                        </li>
+                        <?php endforeach; ?>
+                        </ol>
                     </section>
+                    <?php if ($selectedDateIssue !== ''): ?>
+                        <p class="alert alert-err"><?php echo htmlspecialchars($selectedDateIssue, ENT_QUOTES, 'UTF-8'); ?></p>
                     <?php endif; ?>
                     <div class="form-footer">
                         <div style="display:flex;gap:10px;flex-wrap:wrap;">
                             <a class="btn btn-ghost" href="?report_id=<?php echo (int) $selectedReportId; ?>&amp;step=2#reportWizard">Volver</a>
-                            <?php if ($selectedIsConvenio): ?>
-                                <button class="btn btn-ghost" type="button" data-preview-pdf="informe_mensual.php?action=preview_pdf&amp;report_id=<?php echo (int) $selectedReportId; ?>">Vista previa del informe</button>
+                            <?php if (!$selectedIsConvenio): ?>
+                                <button class="btn btn-ghost" type="button" data-preview-manual-bundle="<?php echo $selectedReportId; ?>">Ver todos agrupados</button>
                             <?php endif; ?>
+                            <button class="btn btn-ghost" type="button" data-review-document="Certificado de pago" data-preview-pdf="?action=preview_payment_certificate&amp;report_id=<?php echo $selectedReportId; ?>">Ver certificado de pago</button>
                         </div>
                         <?php if ($selectedReadyForReview): ?>
                             <a class="btn" href="?report_id=<?php echo (int) $selectedReportId; ?>&amp;step=4#reportWizard">Continuar</a>
@@ -3219,7 +3588,29 @@ function statusBadge(string $s): string
                 <?php else: ?>
                     <?php if ($selectedReadyForReview): ?>
                         <div class="wizard-sign-panel">
-                            <?php if ($selectedIsConvenio): ?>
+                            <?php if (!$reportSgdEnabled): ?>
+                                <?php
+                                    $printMonth = strtolower($monthNames[(int) $selectedReport['report_month']] ?? 'mes');
+                                    $printProvider = trim((string) ($selectedReport['provider_name'] ?: $dbUser['full_name']));
+                                    $printProvider = trim(preg_replace('/[^\p{L}\p{M}\p{N}_-]+/u', '_', $printProvider) ?? '', '_');
+                                    $printFilename = 'Informe_' . $printMonth . '_' . ($printProvider ?: 'prestador') . '_' . (int) $selectedReport['report_year'] . '.pdf';
+                                    $printReportQuery = '&report_id=' . $selectedReportId;
+                                    $printDocuments = [
+                                        ['name' => 'Certificado de pago', 'url' => '?action=preview_payment_certificate' . $printReportQuery],
+                                        ['name' => 'Informe', 'url' => ($selectedIsConvenio ? '?action=preview_pdf' : '?action=view_document_pdf&type=REPORT') . $printReportQuery . '&print_report=1'],
+                                    ];
+                                    foreach ($selectedAnnexes as $annex) {
+                                        $printDocuments[] = ['name' => 'Anexo: ' . $annex['original_name'], 'url' => '?action=view_annex_pdf' . $printReportQuery . '&file_id=' . (int) $annex['id']];
+                                    }
+                                    foreach (['BOLETA' => 'Boleta de honorarios', 'DECREE' => 'Decreto', 'AGREEMENT' => 'Convenio'] as $type => $name) {
+                                        $printDocuments[] = ['name' => $name, 'url' => '?action=view_document_pdf&type=' . $type . $printReportQuery];
+                                    }
+                                ?>
+                                <h3>Expediente listo para imprimir</h3>
+                                <p>Abre un solo PDF con el certificado de pago, el informe, los anexos, la boleta de honorarios, el decreto y el convenio.</p>
+                                <button class="btn" type="button" id="openPrintPackage" data-filename="<?php echo htmlspecialchars($printFilename, ENT_QUOTES, 'UTF-8'); ?>" data-documents="<?php echo htmlspecialchars(json_encode($printDocuments, JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8'); ?>">Abrir expediente para imprimir</button>
+                                <p id="printPackageStatus" role="status"></p>
+                            <?php elseif ($selectedIsConvenio): ?>
                                 <h3>Informe listo para firmar</h3>
                                 <p>Al continuar, recibirás en tu correo un enlace personal para firmar el informe. Después de tu firma se enviará automáticamente al buzón del director correspondiente.</p>
                                 <form method="post" data-signature-request-form data-missing-boleta="">
@@ -3254,7 +3645,7 @@ function statusBadge(string $s): string
             </div>
             <div class="card-body" style="padding-bottom: 0;">
                 <div class="options-note">
-                    <p><strong>Informes de convenio.</strong> Selecciona el informe para completar una actividad por cada funcion del convenio.</p>
+                    <p><strong>Informes de convenio.</strong> Registra las actividades realizadas durante el mes y deja vacías las funciones sin actividad.</p>
                     <p><strong>Informes manuales.</strong> Debes adjuntar el PDF del informe ya firmado; se enviará al director mediante el SGD.</p>
                 </div>
             </div>
@@ -3295,7 +3686,7 @@ function statusBadge(string $s): string
                             $missingBoletaFields = [];
                             if (trim((string) ($r['boleta_number'] ?? '')) === '') $missingBoletaFields[] = 'número de boleta';
                             if (trim((string) ($r['boleta_date'] ?? '')) === '') $missingBoletaFields[] = 'fecha de boleta';
-                            if ((float) ($r['boleta_amount'] ?? 0) <= 0) $missingBoletaFields[] = 'valor líquido de la boleta';
+                            if ((float) ($r['boleta_amount'] ?? 0) <= 0) $missingBoletaFields[] = 'valor total de la boleta';
                             if ((int) ($r['boleta_file_count'] ?? 0) < 1) $missingBoletaFields[] = 'archivo PDF de la boleta';
                             $missingBoletaMessage = implode(', ', $missingBoletaFields);
                             $canCompleteActivities = (string) ($r['status'] ?? '') === 'RECHAZADO'
@@ -3340,10 +3731,6 @@ function statusBadge(string $s): string
                                         <form method="post"><input type="hidden" name="action" value="reopen_rejected"><input type="hidden" name="report_id" value="<?php echo $reportId; ?>"><button class="btn btn-sm" type="submit">Corregir y enviar nuevamente</button></form>
                                     </div>
                                     <?php endif; ?>
-                                    <?php if ($canCompleteActivities): ?>
-                                    <a class="btn btn-sm" href="?report_id=<?php echo $reportId; ?>&amp;step=2#reportWizard">Continuar informe</a>
-                                    <?php endif; ?>
-
                                     <?php if ($isConvenio && ($isFinalizedReport || $isSignedReportPdf || $isPendingEmployeeSignature)): ?>
                                     <div class="action-box">
                                         <?php if ($isFinalizedReport && $uploadedReportPdf !== null): ?>
@@ -3357,7 +3744,7 @@ function statusBadge(string $s): string
                                                     <span class="btn btn-muted btn-sm">Por recibir en SGD · Firma solicitada</span>
                                                     <button class="btn btn-ghost btn-sm" type="button" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
                                                 <?php else: ?>
-                                                    <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button>
+                                                    <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button><?php endif; ?>
                                                 <?php endif; ?>
                                             <?php endif; ?>
                                         </div>
@@ -3383,7 +3770,7 @@ function statusBadge(string $s): string
                                             <?php if ($r['status'] === 'ENVIADO_SGD'): ?>
                                                 <button class="btn btn-ghost btn-sm" type="button" data-sgd-kind="manual" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
                                             <?php else: ?>
-                                                <button class="btn btn-sm" type="button" data-sgd-kind="manual" data-sgd-send="<?php echo $reportId; ?>">Reintentar envío a SGD</button>
+                                                <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-kind="manual" data-sgd-send="<?php echo $reportId; ?>">Reintentar envío a SGD</button><?php endif; ?>
                                             <?php endif; ?>
                                         </div>
                                     </div>
@@ -3395,7 +3782,7 @@ function statusBadge(string $s): string
                                                 <input type="hidden" name="action" value="save_manual_boleta"><input type="hidden" name="report_id" value="<?php echo $reportId; ?>">
                                                 <label>N.º boleta<input name="boleta_number" value="<?php echo htmlspecialchars((string)($r['boleta_number'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"></label>
                                                 <label>Fecha<input type="date" name="boleta_date" value="<?php echo htmlspecialchars((string)($r['boleta_date'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"></label>
-                                                <label>Valor líquido<input type="number" min="0" step="1" name="boleta_amount" value="<?php echo htmlspecialchars((string)($r['boleta_amount'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"></label>
+                                                <label>Valor total<input type="number" min="0" step="1" name="boleta_amount" value="<?php echo htmlspecialchars((string)($r['boleta_amount'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"><small>El valor total incluye el impuesto.</small></label>
                                                 <label>PDF de boleta<input type="file" name="boleta_pdf" accept="application/pdf"></label>
                                                 <button class="btn btn-sm" type="submit">Guardar boleta</button>
                                             </form>
@@ -3408,7 +3795,7 @@ function statusBadge(string $s): string
                                                 <div class="uploaded-pdf-actions">
                                                     <?php if ($isSentToDirector): ?>
                                                         <button class="btn btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver Informe</button>
-                                                        <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>" data-sgd-kind="manual">Enviar al SGD</button>
+                                                        <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>" data-sgd-kind="manual">Enviar al SGD</button><?php endif; ?>
                                                     <?php elseif ($isFinalizedReport || $isSignedReportPdf): ?>
                                                         <button class="btn btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver Informe</button>
                                                         <?php if ($isFinalizedReport): ?>
@@ -3419,7 +3806,7 @@ function statusBadge(string $s): string
                                                                     <span class="btn btn-muted btn-sm">Por recibir en SGD · Firma solicitada</span>
                                                                     <button class="btn btn-ghost btn-sm" type="button" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
                                                                 <?php else: ?>
-                                                                    <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button>
+                                                                    <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button><?php endif; ?>
                                                                 <?php endif; ?>
                                                             <?php endif; ?>
                                                         <?php endif; ?>
@@ -3433,7 +3820,7 @@ function statusBadge(string $s): string
                                                             <button class="btn btn-sm btn-delete-pdf" type="submit">Borrar</button>
                                                         </form>
                                                         <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Vista previa</button>
-                                                        <button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>" data-sgd-kind="manual">Enviar al director</button>
+                                                        <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>" data-sgd-kind="manual">Enviar al director</button><?php endif; ?>
                                                     <?php endif; ?>
                                                 </div>
                                             </div>
@@ -3449,12 +3836,19 @@ function statusBadge(string $s): string
                                     </div>
                                     <?php endif; ?>
 
-                                    <?php if ($canDeleteReport): ?>
-                                    <form method="post" data-delete-report-form>
-                                        <input type="hidden" name="action" value="delete_report">
-                                        <input type="hidden" name="report_id" value="<?php echo $reportId; ?>">
-                                        <button class="btn btn-sm btn-delete-pdf" type="submit">Borrar informe</button>
-                                    </form>
+                                    <?php if ($canCompleteActivities || $canDeleteReport): ?>
+                                    <div class="report-action-buttons">
+                                        <?php if ($canCompleteActivities): ?>
+                                            <a class="btn btn-sm" href="?report_id=<?php echo $reportId; ?>&amp;step=2#reportWizard">Continuar informe</a>
+                                        <?php endif; ?>
+                                        <?php if ($canDeleteReport): ?>
+                                            <form method="post" data-delete-report-form>
+                                                <input type="hidden" name="action" value="delete_report">
+                                                <input type="hidden" name="report_id" value="<?php echo $reportId; ?>">
+                                                <button class="btn btn-sm btn-delete-pdf" type="submit">Borrar informe</button>
+                                            </form>
+                                        <?php endif; ?>
+                                    </div>
                                     <?php endif; ?>
                                 </div>
                             </td>
@@ -3476,8 +3870,150 @@ function statusBadge(string $s): string
         </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+    <script src="assets/vendor/pdf-lib.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script>
+        (() => {
+            const input = document.getElementById('reportAnnexes');
+            if (!input || typeof DataTransfer !== 'function') return;
+            const picker = input.cloneNode();
+            picker.removeAttribute('id');
+            picker.removeAttribute('name');
+            picker.hidden = true;
+            input.after(picker);
+            input.hidden = true;
+            const drop = document.getElementById('annexDrop');
+            const list = document.getElementById('annexFiles');
+            const add = document.getElementById('addAnnexFiles');
+            const errors = document.getElementById('annexErrors');
+            document.getElementById('annexLabel').removeAttribute('for');
+            document.getElementById('annexHint').textContent = 'Arrastra aquí tus PDF o pulsa Agregar PDF. Máximo 20 MB por archivo.';
+            const pending = new Map();
+            const sync = () => {
+                const transfer = new DataTransfer();
+                for (const {file} of pending.values()) transfer.items.add(file);
+                input.files = transfer.files;
+            };
+            const makeButton = (text) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn btn-ghost btn-sm';
+                button.textContent = text;
+                return button;
+            };
+            const addFiles = (files) => {
+                const messages = [];
+                for (const file of files) {
+                    if (!/\.pdf$/i.test(file.name) || !file.size || file.size > 20 * 1024 * 1024) {
+                        messages.push(`${file.name}: selecciona un PDF de hasta 20 MB.`);
+                        continue;
+                    }
+                    const key = JSON.stringify([file.name, file.size, file.lastModified]);
+                    if (pending.has(key)) continue;
+                    const row = document.createElement('li');
+                    row.className = 'annex-file';
+                    const details = document.createElement('div');
+                    details.className = 'annex-details';
+                    const name = document.createElement('strong');
+                    name.textContent = file.name;
+                    const state = document.createElement('small');
+                    state.textContent = `${(file.size / 1024).toLocaleString('es-CL', {maximumFractionDigits: 1})} KB · Pendiente de guardar`;
+                    details.append(name, state);
+                    const actions = document.createElement('div');
+                    actions.className = 'annex-buttons';
+                    const view = makeButton('Ver');
+                    const url = URL.createObjectURL(new Blob([file], {type:'application/pdf'}));
+                    view.dataset.previewPdf = url;
+                    const remove = makeButton('Quitar');
+                    remove.addEventListener('click', () => {
+                        pending.delete(key);
+                        URL.revokeObjectURL(url);
+                        row.remove();
+                        sync();
+                        add.focus();
+                    });
+                    actions.append(view, remove);
+                    row.append(details, actions);
+                    list.append(row);
+                    pending.set(key, {file});
+                }
+                sync();
+                errors.textContent = messages.join('\n');
+            };
+            add.hidden = false;
+            add.addEventListener('click', () => picker.click());
+            picker.addEventListener('change', () => {
+                addFiles(picker.files);
+                picker.value = '';
+            });
+            drop.addEventListener('dragover', (event) => {
+                event.preventDefault();
+                drop.classList.add('is-dragging');
+            });
+            drop.addEventListener('dragleave', (event) => {
+                if (!drop.contains(event.relatedTarget)) drop.classList.remove('is-dragging');
+            });
+            drop.addEventListener('drop', (event) => {
+                event.preventDefault();
+                drop.classList.remove('is-dragging');
+                addFiles(event.dataTransfer.files);
+            });
+            list.querySelectorAll('[data-remove-annex]').forEach((button) => {
+                button.hidden = false;
+                const row = button.closest('li');
+                const removal = row.querySelector('input');
+                const state = row.querySelector('[data-annex-state]');
+                const view = row.querySelector('[data-preview-pdf]');
+                button.addEventListener('click', () => {
+                    const marked = removal.disabled;
+                    removal.disabled = !marked;
+                    view.hidden = marked;
+                    state.textContent = marked ? 'Se quitará al guardar' : 'Guardado';
+                    button.textContent = marked ? 'Deshacer' : 'Quitar';
+                });
+            });
+        })();
+    </script>
+    <script>
+        document.querySelectorAll('input[type="file"][name="boleta_pdf"], input[type="file"][name="boleta_pdf_manual"]').forEach((input) => {
+            const fields = Object.fromEntries(['boleta_number', 'boleta_date', 'boleta_amount'].map((name) => [name, input.form.elements.namedItem(name)]));
+            if (Object.values(fields).some((field) => !field)) return;
+            const feedback = document.createElement('small');
+            feedback.setAttribute('role', 'status');
+            input.after(feedback);
+            let request;
+            input.addEventListener('change', async () => {
+                request?.abort();
+                const file = input.files[0];
+                feedback.textContent = '';
+                if (!file) return;
+                request = new AbortController();
+                const signal = request.signal;
+                const original = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
+                const body = new FormData();
+                body.append('archivo', file);
+                body.append('csrf', <?php echo json_encode($_SESSION['boleta_extract_csrf']); ?>);
+                feedback.textContent = 'Leyendo datos de la boleta…';
+                try {
+                    const response = await fetch('?action=extract_boleta', {method: 'POST', body, signal});
+                    if (!response.ok) throw new Error();
+                    const data = await response.json();
+                    if (signal.aborted) return;
+                    let filled = 0;
+                    for (const [name, field] of Object.entries(fields)) {
+                        if (data[name] != null && field.value === original[name]) {
+                            field.value = String(data[name]);
+                            filled++;
+                        }
+                    }
+                    feedback.textContent = filled === 3 ? 'Datos extraídos. Revísalos antes de guardar.'
+                        : 'Revisa los datos y completa manualmente los que falten.';
+                } catch (error) {
+                    if (!signal.aborted) feedback.textContent = 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente.';
+                }
+            });
+        });
+    </script>
     <script>
         const srcConvenio    = document.getElementById('srcConvenio');
         const srcManual      = document.getElementById('srcManual');
@@ -3569,8 +4105,8 @@ function statusBadge(string $s): string
             if (createReportButtonText) createReportButtonText.textContent = 'Guardar y continuar';
             if (createWizardStepTwoTitle) createWizardStepTwoTitle.textContent = isManual ? 'Adjuntar documentos' : 'Actividades y boleta';
             if (createWizardStepTwoSubtitle) createWizardStepTwoSubtitle.textContent = isManual ? 'Informe, decreto, convenio y boleta' : 'Funciones y respaldo';
-            if (createWizardStepFourTitle) createWizardStepFourTitle.textContent = isManual ? 'Enviar al director' : 'Firmar y enviar';
-            if (createWizardStepFourSubtitle) createWizardStepFourSubtitle.textContent = isManual ? 'El informe ya está firmado' : 'Envío al director';
+            if (createWizardStepFourTitle) createWizardStepFourTitle.textContent = <?php echo $reportSgdEnabled ? 'true' : 'false'; ?> ? (isManual ? 'Enviar al director' : 'Firmar y enviar') : 'Imprimir';
+            if (createWizardStepFourSubtitle) createWizardStepFourSubtitle.textContent = <?php echo $reportSgdEnabled ? 'true' : 'false'; ?> ? (isManual ? 'El informe ya está firmado' : 'Envío al director') : 'Informe y certificado';
             if (createReportNextStepNote) {
                 createReportNextStepNote.lastChild.textContent = isManual
                     ? ' El informe se guardará como borrador. Los cuatro documentos se adjuntan en la etapa siguiente.'
@@ -3706,21 +4242,78 @@ function statusBadge(string $s): string
             const pdfPreviewFooter = document.getElementById('pdfPreviewFooter');
             const previewSignForm = document.getElementById('previewSignForm');
             const previewSignReportId = document.getElementById('previewSignReportId');
+            const pdfTitle = document.getElementById('pdfPreviewTitle');
+            const pdfDocumentNav = document.getElementById('pdfDocumentNav');
+            const pdfDocumentNavList = document.getElementById('pdfDocumentNavList');
+            const pdfDocumentPrevious = document.getElementById('pdfDocumentPrevious');
+            const pdfDocumentNext = document.getElementById('pdfDocumentNext');
+            const reviewDocumentButtons = Array.from(document.querySelectorAll('[data-review-document]'));
+            let reviewDocumentIndex = -1;
+            let previewOpener = null;
+            let draftPreviewUrl = '';
+            let printPackageUrl = '';
+            const printPackageDownload = document.getElementById('downloadPrintPackage');
+
+            const selectReviewDocument = function (index) {
+                const source = reviewDocumentButtons[index];
+                if (!source) return;
+                reviewDocumentIndex = index;
+                pdfPreviewFrame.src = source.dataset.previewPdf;
+                pdfTitle.textContent = source.dataset.reviewDocument;
+                pdfPreviewFrame.title = 'Vista previa: ' + source.dataset.reviewDocument;
+                Array.from(pdfDocumentNavList.children).forEach((item, itemIndex) => {
+                    if (itemIndex === index) item.setAttribute('aria-current', 'true');
+                    else item.removeAttribute('aria-current');
+                });
+                pdfDocumentPrevious.disabled = index === 0;
+                pdfDocumentNext.disabled = index === reviewDocumentButtons.length - 1;
+            };
+            reviewDocumentButtons.forEach((source, index) => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'btn btn-ghost btn-sm';
+                item.textContent = source.dataset.reviewDocument;
+                item.addEventListener('click', () => selectReviewDocument(index));
+                pdfDocumentNavList.append(item);
+            });
+            pdfDocumentPrevious.addEventListener('click', () => selectReviewDocument(reviewDocumentIndex - 1));
+            pdfDocumentNext.addEventListener('click', () => selectReviewDocument(reviewDocumentIndex + 1));
 
             const closePdfPreview = function () {
                 if (!pdfPreviewModal) return;
                 pdfPreviewModal.style.display = 'none';
                 pdfPreviewModal.setAttribute('aria-hidden', 'true');
                 if (pdfPreviewFrame) pdfPreviewFrame.removeAttribute('src');
+                if (draftPreviewUrl) {
+                    URL.revokeObjectURL(draftPreviewUrl);
+                    draftPreviewUrl = '';
+                }
+                if (printPackageUrl) {
+                    printPackageDownload.style.display = 'none';
+                    printPackageDownload.removeAttribute('href');
+                    // Allow a just-started download to read the blob after closing the visor.
+                    const completedUrl = printPackageUrl;
+                    printPackageUrl = '';
+                    setTimeout(() => URL.revokeObjectURL(completedUrl), 1500);
+                }
                 if (pdfPreviewFooter) pdfPreviewFooter.classList.remove('is-visible');
                 if (previewSignReportId) previewSignReportId.value = '';
+                pdfDocumentNav.hidden = true;
+                reviewDocumentIndex = -1;
+                pdfTitle.textContent = 'Informe';
+                pdfPreviewFrame.title = 'Vista previa del documento PDF';
                 document.body.style.overflow = '';
+                if (previewOpener) previewOpener.focus();
+                previewOpener = null;
             };
 
-            document.querySelectorAll('[data-preview-pdf]').forEach(function (button) {
-                button.addEventListener('click', function () {
+            const openPdfPreview = function (button) {
                     if (!pdfPreviewModal || !pdfPreviewFrame) return;
-                    pdfPreviewFrame.src = button.dataset.previewPdf || '';
+                    previewOpener = button;
+                    const reviewIndex = reviewDocumentButtons.indexOf(button);
+                    pdfDocumentNav.hidden = reviewIndex < 0;
+                    if (reviewIndex >= 0) selectReviewDocument(reviewIndex);
+                    else pdfPreviewFrame.src = button.dataset.previewPdf || '';
                     const signReportId = button.dataset.previewSignReport || '';
                     if (previewSignReportId) previewSignReportId.value = signReportId;
                     if (previewSignForm) previewSignForm.dataset.missingBoleta = button.dataset.missingBoleta || '';
@@ -3728,7 +4321,100 @@ function statusBadge(string $s): string
                     pdfPreviewModal.style.display = 'flex';
                     pdfPreviewModal.setAttribute('aria-hidden', 'false');
                     document.body.style.overflow = 'hidden';
-                });
+                    if (reviewIndex >= 0) pdfDocumentNavList.children[reviewIndex].focus();
+            };
+            document.addEventListener('click', function (event) {
+                const button = event.target.closest('[data-preview-pdf]');
+                if (button) openPdfPreview(button);
+            });
+
+            const draftPreviewButton = document.getElementById('previewConvenioDraft');
+            draftPreviewButton?.addEventListener('click', async () => {
+                const form = draftPreviewButton.form;
+                const params = new URLSearchParams();
+                for (const name of ['boleta_number', 'boleta_date', 'boleta_amount', 'installment_number']) {
+                    const input = form.elements.namedItem(name);
+                    if (input) params.append(name, input.value);
+                }
+                form.querySelectorAll('textarea[name="activity_texts[]"]').forEach((input) => params.append(input.name, input.value));
+                params.set('csrf', form.elements.namedItem('annex_csrf').value);
+                draftPreviewButton.disabled = true;
+                draftPreviewButton.textContent = 'Preparando vista previa…';
+                try {
+                    const response = await fetch('?action=preview_draft_pdf&report_id=' + encodeURIComponent(form.elements.namedItem('report_id').value), {method: 'POST', body: params});
+                    if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) throw new Error();
+                    if (draftPreviewUrl) URL.revokeObjectURL(draftPreviewUrl);
+                    draftPreviewUrl = URL.createObjectURL(await response.blob());
+                    draftPreviewButton.dataset.previewPdf = draftPreviewUrl;
+                    draftPreviewButton.disabled = false;
+                    openPdfPreview(draftPreviewButton);
+                    delete draftPreviewButton.dataset.previewPdf;
+                    closePdfPreviewModalButton?.focus();
+                } catch (error) {
+                    const message = 'No se pudo generar la vista previa. Los datos del formulario no se han modificado.';
+                    if (window.Swal) window.Swal.fire({icon: 'error', text: message});
+                    else window.alert(message);
+                } finally {
+                    draftPreviewButton.disabled = false;
+                    draftPreviewButton.textContent = 'Vista previa del informe';
+                }
+            });
+
+            const mergePrintDocuments = async function (documents, filename, pdfLib, readDocument) {
+                const merged = await pdfLib.PDFDocument.create();
+                merged.setTitle(filename.replace(/\.pdf$/i, ''));
+                for (const documentInfo of documents) {
+                    let source;
+                    try {
+                        source = await pdfLib.PDFDocument.load(await readDocument(documentInfo));
+                    } catch (error) {
+                        if (error.name !== 'EncryptedPDFError' && !/is encrypted/i.test(error.message)) throw error;
+                        source = await pdfLib.PDFDocument.load(await readDocument(documentInfo, true));
+                    }
+                    if (!source.getPageCount()) throw new Error('El documento no tiene páginas: ' + documentInfo.name + '.');
+                    const pages = await merged.copyPages(source, source.getPageIndices());
+                    pages.forEach((page) => merged.addPage(page));
+                }
+                return merged.save();
+            };
+            const printPackageButton = document.getElementById('openPrintPackage');
+            printPackageButton?.addEventListener('click', async () => {
+                const status = document.getElementById('printPackageStatus');
+                if (!window.PDFLib) {
+                    status.textContent = 'No se pudo cargar la herramienta para unir PDF.';
+                    return;
+                }
+                printPackageButton.disabled = true;
+                status.textContent = 'Preparando el expediente…';
+                try {
+                    const filename = printPackageButton.dataset.filename;
+                    const documents = JSON.parse(printPackageButton.dataset.documents);
+                    const bytes = await mergePrintDocuments(documents, filename, window.PDFLib, async ({name, url}, visualCopy = false) => {
+                        status.textContent = (visualCopy ? 'Preparando copia para imprimir: ' : 'Preparando: ') + name + '…';
+                        const response = await fetch(url + (visualCopy ? '&visual_print_copy=1' : ''), {cache: 'no-store'});
+                        if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) {
+                            const detail = response.status === 422 ? (await response.text()).slice(0, 400) : '';
+                            throw new Error('No se pudo abrir: ' + name + '.' + (detail ? ' ' + detail : ' Revisa que el PDF esté disponible.'));
+                        }
+                        return response.arrayBuffer();
+                    });
+                    if (printPackageUrl) URL.revokeObjectURL(printPackageUrl);
+                    printPackageUrl = URL.createObjectURL(new Blob([bytes], {type: 'application/pdf'}));
+                    printPackageButton.dataset.previewPdf = printPackageUrl;
+                    openPdfPreview(printPackageButton);
+                    delete printPackageButton.dataset.previewPdf;
+                    pdfTitle.textContent = 'Expediente para imprimir';
+                    pdfPreviewFrame.title = 'Vista previa del expediente para imprimir';
+                    printPackageDownload.href = printPackageUrl;
+                    printPackageDownload.download = filename;
+                    printPackageDownload.style.display = '';
+                    printPackageDownload.focus();
+                    status.textContent = '';
+                } catch (error) {
+                    status.textContent = error.message || 'No se pudo preparar el expediente.';
+                } finally {
+                    printPackageButton.disabled = false;
+                }
             });
 
             let manualBundleObjectUrl = '';
@@ -3736,7 +4422,7 @@ function statusBadge(string $s): string
                 button.addEventListener('click', async function () {
                     const reportId = button.dataset.previewManualBundle || '';
                     if (!reportId || !pdfPreviewModal || !pdfPreviewFrame || typeof window.PDFLib === 'undefined') return;
-                    const manualDocuments = ['REPORT', 'DECREE', 'AGREEMENT', 'BOLETA'];
+                    const manualDocuments = ['REPORT', 'BOLETA', 'DECREE', 'AGREEMENT'];
                     if (typeof window.Swal !== 'undefined') {
                         window.Swal.fire({
                             title: 'Agrupando documentos',

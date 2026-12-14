@@ -16,6 +16,7 @@ function renderAdminNavigation(string $active): void
                 <a class="<?php echo $active === 'directors' ? 'active' : ''; ?>" href="admin_directores.php">Directores</a>
             </div>
         </details>
+        <a href="admin.php#report-workflow">Firma de informes</a>
         <a class="<?php echo $active === 'smtp' ? 'active' : ''; ?>" href="admin.php#smtp">Configuración SMTP</a>
         <a href="logout.php">Cerrar sesión</a>
     </nav>

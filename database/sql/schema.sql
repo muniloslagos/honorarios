@@ -284,6 +284,12 @@ CREATE TABLE IF NOT EXISTS smtp_settings (
 -- -----------------------------------------------------
 -- 8) Historial/Auditoria
 -- -----------------------------------------------------
+CREATE TABLE IF NOT EXISTS report_workflow_settings (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  sgd_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   actor_user_id BIGINT UNSIGNED NULL,

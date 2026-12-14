@@ -174,6 +174,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $success = 'Informe rechazado y devuelto al honorario para su corrección.';
         } elseif ($action === 'sign') {
             if ((string)$report['status'] !== 'ENVIADO') throw new RuntimeException('Este informe ya no está pendiente de firma en Honorarios.');
+            require_once __DIR__ . '/src/report_period_dates.php';
+            $dateIssue = savedReportPeriodDateIssue($pdo, $reportId, (int) $report['honorario_user_id']);
+            if ($dateIssue !== '') throw new RuntimeException($dateIssue);
             $upload = $_FILES['prepared_pdf'] ?? [];
             $certificateUpload = $_FILES['prepared_certificate'] ?? [];
             if ((int) ($upload['error'] ?? -1) !== UPLOAD_ERR_OK) throw new RuntimeException('No se recibió el PDF preparado para firmar.');
@@ -571,17 +574,24 @@ viewerSignButton.onclick=async()=>{
   const formatRun=value=>{const clean=String(value||'').replace(/[^0-9K]/gi,'').toUpperCase();if(clean.length<2)return value;const body=clean.slice(0,-1).replace(/\B(?=(\d{3})+(?!\d))/g,'.');return body+'-'+clean.slice(-1)};
   const formatDate=value=>{if(!value)return 'fecha no registrada';const date=new Date(value+'T12:00:00');return new Intl.DateTimeFormat('es-CL',{day:'2-digit',month:'long',year:'numeric',timeZone:'America/Santiago'}).format(date)};
   const formatMoney=value=>new Intl.NumberFormat('es-CL',{maximumFractionDigits:0}).format(Number(value||0));
-  certificatePage.drawText('CERTIFICADO',{x:(pageWidth-certificateBold.widthOfTextAtSize('CERTIFICADO',16))/2,y:766,size:16,font:certificateBold});
+  const headerResponse=await fetch('assets/cabecera.png');
+  if(!headerResponse.ok)throw new Error('No se pudo cargar la cabecera del certificado.');
+  const certificateHeader=await certificateDoc.embedPng(await headerResponse.arrayBuffer());
+  const headerScale=Math.min(545/certificateHeader.width,90/certificateHeader.height);
+  const headerWidth=certificateHeader.width*headerScale,headerHeight=certificateHeader.height*headerScale;
+  const headerBottom=825-headerHeight,certificateTitleY=headerBottom-25;
+  certificatePage.drawImage(certificateHeader,{x:(pageWidth-headerWidth)/2,y:headerBottom,width:headerWidth,height:headerHeight});
+  certificatePage.drawText('CERTIFICADO',{x:(pageWidth-certificateBold.widthOfTextAtSize('CERTIFICADO',16))/2,y:certificateTitleY,size:16,font:certificateBold});
   const placeLine=`Los Lagos, ${certificateData.month_name} ${certificateData.year}.`;
-  certificatePage.drawText(placeLine,{x:pageWidth-margin-certificateFont.widthOfTextAtSize(placeLine,11),y:716,size:11,font:certificateFont});
+  certificatePage.drawText(placeLine,{x:pageWidth-margin-certificateFont.widthOfTextAtSize(placeLine,11),y:certificateTitleY-34,size:11,font:certificateFont});
   const certificateBaseRole=certificateData.mailbox_type==='DEPARTAMENTO'?'Jefe(a)':'Director(a)';
   const certificateCapacity=certificateData.assignment_type==='SUBROGANTE'?' Subrogante':'';
   const certificateUnitName=String(certificateData.direction_name||'').replace(/^(Dirección|Departamento)\s+(de\s+)?/i,'');
   const directorRole=`${certificateBaseRole}${certificateCapacity}${certificateUnitName?` de ${certificateUnitName}`:''}`;
   const decreePhrase=certificateData.source_type==='CONVENIO'?'que aprueba convenio de prestación de Servicios a Honorarios':'que aprueba su contratación a honorarios';
-  let certificateY=655;
+  let certificateY=certificateTitleY-76;
   certificateY=drawParagraph(`${<?=json_encode((string)$director['full_name'])?>}, ${directorRole}, de la Municipalidad de Los Lagos, certifica que la persona prestadora de servicios, ${certificateData.honorario_name}, RUN ${formatRun(certificateData.honorario_run)}, en su calidad de ${String(certificateData.profession||'').toLocaleUpperCase('es-CL')}, de la Municipalidad de Los Lagos según Decreto Afecto N.º ${certificateData.decree_number||'sin número'} de fecha ${formatDate(certificateData.decree_date)}, ${decreePhrase}, cumplió labores satisfactoriamente durante el mes de ${certificateData.month_name} de ${certificateData.year}.`,certificateY);
-  certificateY=drawParagraph(`Se adjunta Boleta de Honorarios N.º ${certificateData.boleta_number} por un valor total líquido de $${formatMoney(certificateData.boleta_amount)}.-, más Informe del mes de ${certificateData.month_name} de ${certificateData.year}.`,certificateY);
+  certificateY=drawParagraph(`Para respaldar el pago, se adjuntan la Boleta de Honorarios N.º ${certificateData.boleta_number}, por un monto total de $${formatMoney(certificateData.boleta_amount)}, y el Informe de Actividades correspondiente al mes de ${certificateData.month_name} de ${certificateData.year}.`,certificateY);
   drawParagraph('Se extiende el presente certificado para ser presentado en el Departamento de Finanzas de la I. Municipalidad de Los Lagos.',certificateY);
   const certificateImage=signatureType.includes('png')?await certificateDoc.embedPng(signatureBytes):await certificateDoc.embedJpg(signatureBytes);
   const certificateStampWidth=240,certificateStampHeight=certificateStampWidth/expectedRatio;

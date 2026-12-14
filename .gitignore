@@ -1,2 +1,5 @@
 .env
 /uploads/sgd/
+/uploads/anexos/*
+!/uploads/anexos/.htaccess
+/assets/boleta.pdf

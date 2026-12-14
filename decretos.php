@@ -85,8 +85,8 @@ $decrees = $list->fetchAll();
             <p>Panel del perfil Honorario</p>
             <nav class="menu" aria-label="Menu principal">
                 <a class="menu-item" href="dashboard.php">Inicio <span class="menu-tag">Home</span></a>
-                <a class="menu-item" href="convenios.php">Mis convenios <span class="menu-tag">Activo</span></a>
                 <a class="menu-item active" href="decretos.php">Mis decretos <span class="menu-tag">Activo</span></a>
+                <a class="menu-item" href="convenios.php">Mis convenios <span class="menu-tag">Activo</span></a>
                 <a class="menu-item" href="informe_mensual.php">Informe mensual <span class="menu-tag">Prioridad</span></a>
                 <a class="menu-item" href="#">Carga PDF firmado <span class="menu-tag">Prox.</span></a>
                 <a class="menu-item" href="#">Historial <span class="menu-tag">Prox.</span></a>

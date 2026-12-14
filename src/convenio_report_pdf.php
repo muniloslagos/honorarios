@@ -147,14 +147,65 @@ function convenioPdfMonthName(int $month): string
     return $months[$month] ?? (string) $month;
 }
 
-function convenioPdfDrawTitleAndInformation(array $report): array
+function convenioPdfLoadHeader(): ?array
+{
+    $path = __DIR__ . '/../assets/cabecera.png';
+    $png = @file_get_contents($path);
+    if ($png !== false && substr($png, 24, 5) === "\x08\x06\x00\x00\x00" && function_exists('imagecreatefromstring')) {
+        $source = imagecreatefromstring($png);
+        if ($source !== false) {
+            $canvas = imagecreatetruecolor(imagesx($source), imagesy($source));
+            imagefill($canvas, 0, 0, imagecolorallocate($canvas, 255, 255, 255));
+            imagecopy($canvas, $source, 0, 0, 0, 0, imagesx($source), imagesy($source));
+            ob_start();
+            imagejpeg($canvas, null, 95);
+            $jpeg = ob_get_clean();
+            if (is_string($jpeg) && $jpeg !== '') {
+                return ['width' => imagesx($canvas), 'height' => imagesy($canvas), 'data' => $jpeg, 'jpeg' => true];
+            }
+        }
+    }
+    // PDF supports the same row predictors as a non-interlaced, 8-bit RGB PNG.
+    if ($png === false || substr($png, 0, 8) !== "\x89PNG\r\n\x1a\n" || substr($png, 24, 5) !== "\x08\x02\x00\x00\x00") {
+        return null;
+    }
+    $size = unpack('Nwidth/Nheight', substr($png, 16, 8));
+    $data = '';
+    for ($offset = 8, $end = strlen($png); $offset + 12 <= $end; $offset += $length + 12) {
+        $length = unpack('N', substr($png, $offset, 4))[1];
+        if ($length > $end - $offset - 12) {
+            return null;
+        }
+        if (substr($png, $offset + 4, 4) === 'IDAT') {
+            $data .= substr($png, $offset + 8, $length);
+        }
+    }
+    return $data !== '' && $size['width'] > 0 && $size['height'] > 0 ? $size + ['data' => $data] : null;
+}
+
+function convenioPdfHeaderPlacement(array $headerImage): array
+{
+    $scale = min(545.0 / $headerImage['width'], 90.0 / $headerImage['height']);
+    $width = $headerImage['width'] * $scale;
+    $height = $headerImage['height'] * $scale;
+    $bottom = 825.0 - $height;
+    return [sprintf("q %.2F 0 0 %.2F %.2F %.2F cm /Header Do Q\n", $width, $height, (595.0 - $width) / 2, $bottom), $bottom];
+}
+
+function convenioPdfDrawTitleAndInformation(array $report, ?array $headerImage): array
 {
     $pageWidth = 595.0;
     $left = 25.0;
     $tableWidth = 545.0;
     $labelWidth = 258.0;
     $title = 'INFORME DE LAS FUNCIONES DESARROLLADAS SEGÚN CONVENIO PRESTACIÓN DE SERVICIOS';
-    $stream = convenioPdfCenteredText($title, $pageWidth / 2, 811.0, 9.5, 'F1');
+    $titleY = 811.0;
+    $stream = '';
+    if ($headerImage !== null) {
+        [$stream, $bottom] = convenioPdfHeaderPlacement($headerImage);
+        $titleY = $bottom - 16.0;
+    }
+    $stream .= convenioPdfCenteredText($title, $pageWidth / 2, $titleY, 9.5, 'F1');
 
     $rows = [
         ['Mes', convenioPdfMonthName((int) ($report['report_month'] ?? 0))],
@@ -175,7 +226,7 @@ function convenioPdfDrawTitleAndInformation(array $report): array
         ['N° de cuotas si corresponde', (string) ($report['installment_number'] ?? '')],
     ];
 
-    $top = 794.0;
+    $top = $titleY - 17.0;
     $y = $top;
     $fontSize = 8.7;
     $lineHeight = 10.5;
@@ -234,7 +285,7 @@ function convenioPdfNewContinuationPage(): array
     return [$stream . $header, $bottom];
 }
 
-function convenioPdfBuildDocument(array $pageStreams): string
+function convenioPdfBuildDocument(array $pageStreams, ?array $headerImage): string
 {
     $objects = [];
     $pageCount = count($pageStreams);
@@ -248,13 +299,20 @@ function convenioPdfBuildDocument(array $pageStreams): string
     $objects[3] = "3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n";
     $objects[4] = "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n";
     $objects[5] = "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>\nendobj\n";
+    $imageId = 6 + ($pageCount * 2);
+    if ($headerImage !== null) {
+        ['width' => $width, 'height' => $height, 'data' => $data] = $headerImage;
+        $filter = !empty($headerImage['jpeg']) ? '/DCTDecode' : "/FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns {$width} >>";
+        $objects[$imageId] = "{$imageId} 0 obj\n<< /Type /XObject /Subtype /Image /Width {$width} /Height {$height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter {$filter} /Length " . strlen($data) . " >>\nstream\n{$data}\nendstream\nendobj\n";
+    }
 
     foreach ($pageStreams as $index => $stream) {
         $pageNumber = $index + 1;
         $stream .= convenioPdfCenteredText('Página ' . $pageNumber . ' de ' . $pageCount, 595.0 / 2, 22.0, 7.0, 'F1');
         $pageId = 6 + ($index * 2);
         $contentId = $pageId + 1;
-        $objects[$pageId] = "{$pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {$contentId} 0 R >>\nendobj\n";
+        $imageResource = $index === 0 && $headerImage !== null ? " /XObject << /Header {$imageId} 0 R >>" : '';
+        $objects[$pageId] = "{$pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >>{$imageResource} >> /Contents {$contentId} 0 R >>\nendobj\n";
         $objects[$contentId] = "{$contentId} 0 obj\n<< /Length " . strlen($stream) . " >>\nstream\n{$stream}endstream\nendobj\n";
     }
 
@@ -280,7 +338,8 @@ function convenioPdfBuildDocument(array $pageStreams): string
 
 function buildConvenioReportPdf(array $report, array $activities): string
 {
-    [$firstStream, $activitiesTop] = convenioPdfDrawTitleAndInformation($report);
+    $headerImage = convenioPdfLoadHeader();
+    [$firstStream, $activitiesTop] = convenioPdfDrawTitleAndInformation($report, $headerImage);
     [$activitiesHeader, $currentY] = convenioPdfDrawActivitiesHeader($activitiesTop);
     $pageStreams = [$firstStream . $activitiesHeader];
     $pageIndex = 0;
@@ -343,5 +402,50 @@ function buildConvenioReportPdf(array $report, array $activities): string
         }
     }
 
-    return convenioPdfBuildDocument($pageStreams);
+    return convenioPdfBuildDocument($pageStreams, $headerImage);
+}
+
+function buildPaymentCertificatePreview(array $report, string $directorName, string $directorRole): string
+{
+    $month = strtolower(convenioPdfMonthName((int) $report['report_month']));
+    $period = $month . ' de ' . $report['report_year'];
+    $headerImage = convenioPdfLoadHeader();
+    [$stream, $titleY] = $headerImage === null ? ['', 766.0] : convenioPdfHeaderPlacement($headerImage);
+    if ($headerImage !== null) $titleY -= 25;
+    $stream .= convenioPdfCenteredText('CERTIFICADO DE PAGO', 297.5, $titleY, 16, 'F2');
+    $stream .= convenioPdfCenteredText('Los Lagos, ' . $period, 297.5, $titleY - 34, 11);
+    $decree = trim((string) ($report['decree_number_text'] ?? ''));
+    $date = convenioPdfDate($report['certificate_decree_date'] ?? null);
+    $issuer = $directorName !== '' ? $directorName . ', ' . $directorRole : $directorRole;
+    $provider = trim((string) ($report['provider_name'] ?? '')) ?: (string) $report['honorario_name'];
+    $paragraphs = [
+        $issuer . ', de la Municipalidad de Los Lagos, certifica que ' . $provider . ', RUN ' . $report['honorario_run']
+            . ', en su calidad de ' . $report['profession_experience']
+            . ($decree !== '' ? ', según Decreto N.º ' . $decree . ($date !== '' ? ' de fecha ' . $date : '') : '')
+            . ', cumplió satisfactoriamente las labores de su convenio durante el mes de ' . $period . '.',
+        'Para respaldar el pago, se adjuntan la Boleta de Honorarios N.º ' . ($report['boleta_number'] ?: 'pendiente')
+            . ', por un monto total de $' . number_format((float) $report['boleta_amount'], 0, ',', '.')
+            . ', y el Informe de Actividades correspondiente al mes de ' . $period . '.',
+        'Se extiende el presente certificado para ser presentado en el Departamento de Finanzas de la I. Municipalidad de Los Lagos.',
+    ];
+    $pageStreams = [];
+    $y = $titleY - 76;
+    foreach ($paragraphs as $paragraph) {
+        foreach (convenioPdfWrapText($paragraph, 465, 11) as $line) {
+            if ($y < 130) {
+                $pageStreams[] = $stream;
+                $stream = '';
+                $y = 770;
+            }
+            $stream .= convenioPdfText($line, 65, $y, 11);
+            $y -= 17;
+        }
+        $y -= 14;
+    }
+    $signatureY = min(245, $y - 38);
+    $stream .= convenioPdfLine(175, $signatureY, 420, $signatureY);
+    if ($directorName !== '') $stream .= convenioPdfCenteredText($directorName, 297.5, $signatureY - 16, 11, 'F2');
+    $stream .= convenioPdfCenteredText($directorRole, 297.5, $signatureY - 32, 10);
+    $pageStreams[] = $stream;
+    return convenioPdfBuildDocument($pageStreams, $headerImage);
 }
