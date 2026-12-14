@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/src/auth.php';
+require_once __DIR__ . '/src/honorario_data.php';
 
 $user = requireRole(ROLE_HONORARIO);
 $name = htmlspecialchars((string) ($user['name'] ?? 'Usuario'), ENT_QUOTES, 'UTF-8');
@@ -28,28 +29,31 @@ $monthNames = [
 $monthNumber = (int) date('n');
 $currentMonthLabel = ucfirst($monthNames[$monthNumber] ?? 'mes') . ' ' . date('Y');
 
-$activeConvenios = [
-    [
-        'code' => 'CONV-2026-014',
-        'start' => '2026-01-01',
-        'end' => '2026-12-31',
-        'signature' => 'Firmado',
-    ],
-    [
-        'code' => 'CONV-2026-055',
-        'start' => '2026-07-01',
-        'end' => '2026-09-30',
-        'signature' => 'Pendiente de firma',
-    ],
-];
+$dbUser = ensureHonorarioDbUser($user);
+$pdo = db();
+$uid = (int) $dbUser['id'];
+$today = date('Y-m-d');
+$agreements = $pdo->prepare('SELECT agreement_number AS code, start_date, end_date, pdf_path FROM agreements
+    WHERE honorario_user_id=? AND start_date<=? AND end_date>=? ORDER BY end_date, id');
+$agreements->execute([$uid, $today, $today]);
+$activeConvenios = $agreements->fetchAll();
 
-$informeStatus = 'OBSERVADO';
-$informeDueDate = '2026-07-28';
-$lastObservation = [
-    'date' => '2026-07-20',
-    'by' => 'RRHH',
-    'message' => 'Falta detallar actividades del segundo bloque semanal.',
-];
+$monthly = $pdo->prepare("SELECT id, status, EXISTS(SELECT 1 FROM signature_requests s WHERE s.report_id=r.id AND s.status='PENDIENTE') AS pending_signature
+    FROM monthly_reports r WHERE honorario_user_id=? AND report_year=? AND report_month=? ORDER BY id DESC");
+$monthly->execute([$uid, (int) date('Y'), $monthNumber]);
+$monthReports = $monthly->fetchAll();
+$currentReport = $monthReports[0] ?? null;
+$informeStatus = $currentReport['status'] ?? 'NO_INICIADO';
+if ($informeStatus === 'BORRADOR' && !empty($currentReport['pending_signature'])) $informeStatus = 'FIRMA_FUNCIONARIO';
+
+$observation = $pdo->prepare("SELECT COALESCE(NULLIF(TRIM(finance_observation),''),NULLIF(TRIM(director_rejection_observation),''),NULLIF(TRIM(observations),'')) AS message,
+    CASE WHEN NULLIF(TRIM(finance_observation),'') IS NOT NULL THEN 'Finanzas' WHEN NULLIF(TRIM(director_rejection_observation),'') IS NOT NULL THEN 'Dirección' ELSE 'Informe mensual' END AS author,
+    COALESCE(finance_rejected_at,director_rejected_at) AS observed_at
+    FROM monthly_reports WHERE honorario_user_id=? AND status='RECHAZADO'
+    AND COALESCE(NULLIF(TRIM(finance_observation),''),NULLIF(TRIM(director_rejection_observation),''),NULLIF(TRIM(observations),'')) IS NOT NULL
+    ORDER BY COALESCE(finance_rejected_at,director_rejected_at) DESC,id DESC LIMIT 1");
+$observation->execute([$uid]);
+$lastObservation = $observation->fetch();
 
 function formatDateEs(string $date): string
 {
@@ -61,19 +65,19 @@ function formatDateEs(string $date): string
     return date('d-m-Y', $timestamp);
 }
 
-function daysUntil(string $date): int
-{
-    $target = new DateTimeImmutable($date);
-    $today = new DateTimeImmutable(date('Y-m-d'));
-
-    return (int) $today->diff($target)->format('%r%a');
-}
-
 function statusLabel(string $status): string
 {
     switch ($status) {
         case 'NO_INICIADO':
-            return 'No iniciado';
+            return 'Sin informe para este mes';
+        case 'FIRMA_FUNCIONARIO':
+            return 'Pendiente de firma del funcionario';
+        case 'SGD_PENDIENTE':
+            return 'Envío a SGD pendiente';
+        case 'ENVIADO_SGD':
+            return 'Enviado a SGD';
+        case 'APROBADO_PAGO':
+            return 'Aprobado para pago';
         case 'BORRADOR':
             return 'Borrador';
         case 'ENVIADO':
@@ -120,23 +124,18 @@ function resolveMainAction(string $status): array
         case 'APROBADO':
             return ['Revisar historial del mes', 'informe_mensual.php'];
         case 'RECHAZADO':
-            return ['Crear nuevo informe', 'informe_mensual.php'];
+            return ['Ver informe devuelto', 'informe_mensual.php'];
         default:
             return ['Ir a informes', 'informe_mensual.php'];
     }
 }
 
 $activeCount = count($activeConvenios);
-$daysRemaining = daysUntil($informeDueDate);
-$daysLabel = $daysRemaining > 0
-    ? 'Faltan ' . $daysRemaining . ' dias'
-    : ($daysRemaining === 0 ? 'Vence hoy' : 'Vencido hace ' . abs($daysRemaining) . ' dias');
-
 [$mainActionLabel, $mainActionLink] = resolveMainAction($informeStatus);
-
-$observationExcerpt = htmlspecialchars($lastObservation['message'], ENT_QUOTES, 'UTF-8');
-$observationBy = htmlspecialchars($lastObservation['by'], ENT_QUOTES, 'UTF-8');
-$observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_QUOTES, 'UTF-8');
+if ($informeStatus === 'BORRADOR') $mainActionLink .= '?report_id=' . (int) $currentReport['id'] . '&step=2#reportWizard';
+$observationExcerpt = htmlspecialchars((string) ($lastObservation['message'] ?? ''), ENT_QUOTES, 'UTF-8');
+$observationBy = htmlspecialchars((string) ($lastObservation['author'] ?? ''), ENT_QUOTES, 'UTF-8');
+$observationDate = !empty($lastObservation['observed_at']) ? formatDateEs((string) $lastObservation['observed_at']) : '';
 ?>
 <!doctype html>
 <html lang="es">
@@ -439,7 +438,7 @@ $observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_
             <section class="hero">
                 <span class="hero-badge">Perfil activo: HONORARIO</span>
                 <h2>Hola, <?php echo $name; ?></h2>
-                <p>Tu estado operativo de <?php echo htmlspecialchars($currentMonthLabel, ENT_QUOTES, 'UTF-8'); ?> ya esta disponible.</p>
+                <p>Resumen de <?php echo htmlspecialchars($currentMonthLabel, ENT_QUOTES, 'UTF-8'); ?>.</p>
                 <div class="hero-actions">
                     <a class="btn btn-primary" href="<?php echo htmlspecialchars($mainActionLink, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($mainActionLabel, ENT_QUOTES, 'UTF-8'); ?></a>
                     <a class="btn btn-ghost" href="informe_mensual.php">Ver historial mensual</a>
@@ -449,8 +448,7 @@ $observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_
             <section class="grid-kpi" aria-label="Metricas principales">
                 <article class="kpi">
                     <p class="kpi-title">Estado de convenio</p>
-                    <p class="kpi-value"><?php echo $activeCount; ?> vigente<?php echo $activeCount > 1 ? 's' : ''; ?></p>
-                    <p class="kpi-sub">Revisa vencimientos y estado de firma.</p>
+                    <p class="kpi-value"><?php echo $activeCount ? $activeCount . ($activeCount === 1 ? ' vigente' : ' vigentes') : 'Sin convenios vigentes'; ?></p>
                 </article>
 
                 <article class="kpi">
@@ -460,14 +458,13 @@ $observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_
                 </article>
 
                 <article class="kpi">
-                    <p class="kpi-title">Proxima fecha limite</p>
-                    <p class="kpi-value"><?php echo htmlspecialchars(formatDateEs($informeDueDate), ENT_QUOTES, 'UTF-8'); ?></p>
-                    <p class="kpi-sub"><?php echo htmlspecialchars($daysLabel, ENT_QUOTES, 'UTF-8'); ?></p>
+                    <p class="kpi-title">Informes del mes</p>
+                    <p class="kpi-value"><?php echo count($monthReports); ?></p>
                 </article>
 
                 <article class="kpi">
                     <p class="kpi-title">Ultima observacion</p>
-                    <p class="kpi-value" style="font-size:1rem;"><?php echo $observationBy; ?></p>
+                    <p class="kpi-value" style="font-size:1rem;"><?php echo $lastObservation ? $observationBy : 'Sin observaciones'; ?></p>
                     <p class="kpi-sub"><?php echo $observationDate; ?></p>
                 </article>
             </section>
@@ -480,11 +477,12 @@ $observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_
                     </div>
 
                     <div class="convenio-list">
+                        <?php if (!$activeConvenios): ?><p>Sin convenios vigentes</p><?php endif; ?>
                         <?php foreach ($activeConvenios as $convenio): ?>
                             <div class="convenio-item">
                                 <h4><?php echo htmlspecialchars($convenio['code'], ENT_QUOTES, 'UTF-8'); ?></h4>
-                                <p class="convenio-meta">Inicio: <?php echo htmlspecialchars(formatDateEs($convenio['start']), ENT_QUOTES, 'UTF-8'); ?> | Termino: <?php echo htmlspecialchars(formatDateEs($convenio['end']), ENT_QUOTES, 'UTF-8'); ?></p>
-                                <p class="convenio-meta">Firma: <?php echo htmlspecialchars($convenio['signature'], ENT_QUOTES, 'UTF-8'); ?></p>
+                                <p class="convenio-meta">Inicio: <?php echo htmlspecialchars(formatDateEs($convenio['start_date']), ENT_QUOTES, 'UTF-8'); ?> | Término: <?php echo htmlspecialchars(formatDateEs($convenio['end_date']), ENT_QUOTES, 'UTF-8'); ?></p>
+                                <p class="convenio-meta"><?php echo empty($convenio['pdf_path']) ? 'Sin PDF adjunto' : 'PDF adjunto'; ?></p>
                             </div>
                         <?php endforeach; ?>
                     </div>
@@ -493,29 +491,13 @@ $observationDate = htmlspecialchars(formatDateEs($lastObservation['date']), ENT_
                 <div class="side-stack">
                     <article class="panel">
                         <h3>Ultima observacion recibida</h3>
+                        <?php if ($lastObservation): ?>
                         <div class="observation">
-                            <strong><?php echo $observationBy; ?> | <?php echo $observationDate; ?></strong>
+                            <strong><?php echo $observationBy; ?><?php if ($observationDate !== ''): ?> | <?php echo $observationDate; ?><?php endif; ?></strong>
                             <p><?php echo $observationExcerpt; ?></p>
                         </div>
                         <p style="margin:10px 0 0;"><a href="informe_mensual.php" style="color:#0f5f95;text-decoration:none;font-weight:700;">Ver detalle y corregir</a></p>
-                    </article>
-
-                    <article class="panel">
-                        <h3>Proximos hitos</h3>
-                        <div class="timeline">
-                            <div class="timeline-item">
-                                <strong>Entrega informe mensual</strong>
-                                <span>Fecha limite: <?php echo htmlspecialchars(formatDateEs($informeDueDate), ENT_QUOTES, 'UTF-8'); ?></span>
-                            </div>
-                            <div class="timeline-item">
-                                <strong>Carga de convenio firmado</strong>
-                                <span>Fecha sugerida: <?php echo htmlspecialchars(formatDateEs('2026-07-30'), ENT_QUOTES, 'UTF-8'); ?></span>
-                            </div>
-                            <div class="timeline-item">
-                                <strong>Revision administrativa</strong>
-                                <span>Estado: en seguimiento</span>
-                            </div>
-                        </div>
+                        <?php else: ?><p>Sin observaciones pendientes.</p><?php endif; ?>
                     </article>
                 </div>
             </section>
