@@ -3943,16 +3943,22 @@ function statusBadge(string $s): string
             feedback.setAttribute('role', 'status');
             input.after(feedback);
             let revision = 0;
+            let reading;
             input.addEventListener('change', async () => {
                 const currentRevision = ++revision;
+                reading?.abort();
                 const file = input.files[0];
                 feedback.textContent = '';
                 if (!file) return;
                 const original = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
+                reading = new AbortController();
+                const signal = reading.signal;
                 feedback.textContent = 'Leyendo datos de la boleta…';
                 try {
                     const {readBoleta} = await import('./assets/boleta-pdf.mjs');
-                    const data = await readBoleta(file);
+                    const data = await readBoleta(file, {signal, onOcr: () => {
+                        if (currentRevision === revision) feedback.textContent = 'Reconociendo la boleta con OCR en este navegador…';
+                    }});
                     if (currentRevision !== revision) return;
                     let filled = 0;
                     for (const [name, field] of Object.entries(fields)) {
@@ -3965,9 +3971,7 @@ function statusBadge(string $s): string
                         : 'Revisa los datos y completa manualmente los que falten. El PDF sigue adjunto.';
                 } catch (error) {
                     if (currentRevision !== revision) return;
-                    feedback.textContent = error.message === 'copy-restricted'
-                        ? 'Este PDF restringe la copia de texto. Ingresa los datos manualmente; el PDF sigue adjunto.'
-                        : 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente; el PDF sigue adjunto.';
+                    feedback.textContent = 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente; el PDF sigue adjunto.';
                 }
             });
         });

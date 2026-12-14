@@ -4,7 +4,7 @@ export function parseBoleta(text) {
     text = text.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\S\r\n]+/g, ' ');
     if (!/boleta\s+de\s+honorarios/i.test(text)) return {};
     const fields = {};
-    const number = text.match(/\bN *[°ºo.]+ *:? *(\d{1,15})\b/i);
+    const number = text.match(/\bN *[°ºo.*]+ *:? *(\d{1,15})\b/i);
     if (number) fields.boleta_number = number[1];
     const date = text.match(/\bFecha *: *(\d{1,2})(?: +de +|[/.\-])([a-z]+|\d{1,2})(?: +de +|[/.\-])(\d{4})\b/i);
     if (date) {
@@ -22,19 +22,77 @@ export function parseBoleta(text) {
     return fields;
 }
 
-export async function readBoleta(file) {
+let ocrLibrary;
+function loadOcrLibrary() {
+    ocrLibrary ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = new URL('./vendor/ocr/tesseract.min.js', import.meta.url).href;
+        script.onload = () => globalThis.Tesseract?.createWorker ? resolve(globalThis.Tesseract) : reject(new Error('ocr-unavailable'));
+        script.onerror = () => reject(new Error('ocr-unavailable'));
+        document.head.append(script);
+    }).catch(error => { ocrLibrary = undefined; throw error; });
+    return ocrLibrary;
+}
+
+async function recognizePage(page, signal) {
+    const {createWorker} = await loadOcrLibrary();
+    signal?.throwIfAborted();
+    const original = page.getViewport({scale: 1});
+    const viewport = page.getViewport({scale: Math.min(3.5, 3000 / Math.max(original.width, original.height))});
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const context = canvas.getContext('2d', {alpha: false});
+    if (!context) throw new Error('canvas-unavailable');
+    const render = page.render({canvasContext: context, viewport});
+    const cancelRender = () => render.cancel();
+    signal?.addEventListener('abort', cancelRender, {once: true});
+    let worker;
+    try {
+        await render.promise;
+        signal?.throwIfAborted();
+        const dir = new URL('./vendor/ocr/', import.meta.url);
+        worker = await createWorker('spa', 1, {
+            workerPath: new URL('worker.min.js', dir).href,
+            corePath: new URL('tesseract-core-lstm.wasm.js', dir).href,
+            langPath: dir.href,
+            workerBlobURL: false,
+            cacheMethod: 'none',
+        });
+        signal?.throwIfAborted();
+        const {data} = await worker.recognize(canvas);
+        signal?.throwIfAborted();
+        return parseBoleta(data.text);
+    } finally {
+        signal?.removeEventListener('abort', cancelRender);
+        if (worker) await worker.terminate();
+        canvas.width = canvas.height = 0;
+    }
+}
+
+export async function readBoleta(file, {signal, onOcr} = {}) {
     if (file.size > 20 * 1024 * 1024) throw new Error('file-too-large');
     const pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
-    const task = pdfjs.getDocument({data: await file.arrayBuffer(), isEvalSupported: false, useWasm: false, useSystemFonts: false});
-    task.onPassword = () => { void task.destroy(); };
+    const task = pdfjs.getDocument({data: await file.arrayBuffer(), isEvalSupported: false, useWasm: false});
     try {
         const pdf = await task.promise;
         const permissions = await pdf.getPermissions();
-        if (permissions && !Array.from(permissions).includes(pdfjs.PermissionFlag.COPY)) throw new Error('copy-restricted');
         const page = await pdf.getPage(1);
-        const {items} = await page.getTextContent();
-        return parseBoleta(items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : ' ')).join(''));
+        let fields = {};
+        if (!permissions || Array.from(permissions).includes(pdfjs.PermissionFlag.COPY)) {
+            const {items} = await page.getTextContent();
+            fields = parseBoleta(items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : ' ')).join(''));
+        }
+        if (Object.keys(fields).length === 3) return fields;
+        signal?.throwIfAborted();
+        onOcr?.();
+        try {
+            return {...await recognizePage(page, signal), ...fields};
+        } catch (error) {
+            if (Object.keys(fields).length) return fields;
+            throw error;
+        }
     } finally {
         await task.destroy();
     }
