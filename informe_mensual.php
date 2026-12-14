@@ -3971,7 +3971,11 @@ function statusBadge(string $s): string
                         : 'Revisa los datos y completa manualmente los que falten. El PDF sigue adjunto.';
                 } catch (error) {
                     if (currentRevision !== revision) return;
-                    feedback.textContent = 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente; el PDF sigue adjunto.';
+                    feedback.textContent = error.message === 'ocr-timeout'
+                        ? 'El OCR tardó demasiado. Ingresa los datos manualmente; el PDF sigue adjunto.'
+                        : error.message === 'ocr-assets'
+                            ? 'No se pudo iniciar o ejecutar el OCR. Ingresa los datos manualmente; el PDF sigue adjunto.'
+                            : 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente; el PDF sigue adjunto.';
                 }
             });
         });

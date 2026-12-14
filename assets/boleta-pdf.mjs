@@ -34,7 +34,7 @@ function loadOcrLibrary() {
     return ocrLibrary;
 }
 
-async function recognizePage(page, signal) {
+async function recognizePage(page, signal, onWorkerError) {
     const {createWorker} = await loadOcrLibrary();
     signal?.throwIfAborted();
     const original = page.getViewport({scale: 1});
@@ -58,6 +58,7 @@ async function recognizePage(page, signal) {
             langPath: dir.href,
             workerBlobURL: false,
             cacheMethod: 'none',
+            errorHandler: onWorkerError,
         });
         signal?.throwIfAborted();
         const {data} = await worker.recognize(canvas);
@@ -70,11 +71,35 @@ async function recognizePage(page, signal) {
     }
 }
 
+async function recognizeWithDeadline(page, signal) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', cancel, {once: true});
+    if (signal?.aborted) cancel();
+    let timer, rejectWorker;
+    const stop = new Promise((_, reject) => {
+        const abort = () => reject(controller.signal.reason);
+        controller.signal.addEventListener('abort', abort, {once: true});
+        if (controller.signal.aborted) abort();
+        timer = setTimeout(() => controller.abort(new Error('ocr-timeout')), 30000);
+        // A language-load error in Tesseract can leave createWorker pending.
+        rejectWorker = () => reject(new Error('ocr-assets'));
+    });
+    try {
+        return await Promise.race([recognizePage(page, controller.signal, rejectWorker), stop]);
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        controller.abort();
+    }
+}
+
 export async function readBoleta(file, {signal, onOcr} = {}) {
     if (file.size > 20 * 1024 * 1024) throw new Error('file-too-large');
     const pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
     const task = pdfjs.getDocument({data: await file.arrayBuffer(), isEvalSupported: false, useWasm: false});
+    task.onPassword = () => { void task.destroy(); };
     try {
         const pdf = await task.promise;
         const permissions = await pdf.getPermissions();
@@ -88,7 +113,7 @@ export async function readBoleta(file, {signal, onOcr} = {}) {
         signal?.throwIfAborted();
         onOcr?.();
         try {
-            return {...await recognizePage(page, signal), ...fields};
+            return {...await recognizeWithDeadline(page, signal), ...fields};
         } catch (error) {
             if (Object.keys(fields).length) return fields;
             throw error;
