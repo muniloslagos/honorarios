@@ -38,18 +38,25 @@ async function recognizePage(page, signal, onWorkerError) {
     const {createWorker} = await loadOcrLibrary();
     signal?.throwIfAborted();
     const original = page.getViewport({scale: 1});
-    const viewport = page.getViewport({scale: Math.min(3.5, 3000 / Math.max(original.width, original.height))});
+    const longestSide = Math.max(original.width, original.height);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(viewport.width);
-    canvas.height = Math.ceil(viewport.height);
     const context = canvas.getContext('2d', {alpha: false});
     if (!context) throw new Error('canvas-unavailable');
-    const render = page.render({canvasContext: context, viewport});
-    const cancelRender = () => render.cancel();
-    signal?.addEventListener('abort', cancelRender, {once: true});
+    const renderAt = async (pixels) => {
+        signal?.throwIfAborted();
+        const viewport = page.getViewport({scale: Math.min(3.5, pixels / longestSide)});
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const render = page.render({canvasContext: context, viewport});
+        const cancel = () => render.cancel();
+        signal?.addEventListener('abort', cancel, {once: true});
+        try { await render.promise; }
+        finally { signal?.removeEventListener('abort', cancel); }
+        signal?.throwIfAborted();
+    };
     let worker;
     try {
-        await render.promise;
+        await renderAt(2200);
         signal?.throwIfAborted();
         const dir = new URL('./vendor/ocr/', import.meta.url);
         worker = await createWorker('spa', 1, {
@@ -57,15 +64,23 @@ async function recognizePage(page, signal, onWorkerError) {
             corePath: new URL('tesseract-core-lstm.wasm.js', dir).href,
             langPath: dir.href,
             workerBlobURL: false,
-            cacheMethod: 'none',
+            // Cache only the bundled language model, never the document or its text.
+            cacheMethod: 'write',
+            cachePath: 'honorarios-ocr-spa-best-int-v1',
             errorHandler: onWorkerError,
         });
         signal?.throwIfAborted();
         const {data} = await worker.recognize(canvas);
         signal?.throwIfAborted();
-        return parseBoleta(data.text);
+        const fields = parseBoleta(data.text);
+        if (Object.keys(fields).length === 3 || longestSide * 3.5 <= 2200) return fields;
+        // Report a partial first pass before retrying so the deadline can preserve it.
+        onWorkerError.partial = fields;
+        await renderAt(3000);
+        const retry = await worker.recognize(canvas);
+        signal?.throwIfAborted();
+        return {...fields, ...parseBoleta(retry.data.text)};
     } finally {
-        signal?.removeEventListener('abort', cancelRender);
         if (worker) await worker.terminate();
         canvas.width = canvas.height = 0;
     }
@@ -87,6 +102,9 @@ async function recognizeWithDeadline(page, signal) {
     });
     try {
         return await Promise.race([recognizePage(page, controller.signal, rejectWorker), stop]);
+    } catch (error) {
+        if (!signal?.aborted && Object.keys(rejectWorker.partial ?? {}).length) return rejectWorker.partial;
+        throw error;
     } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
