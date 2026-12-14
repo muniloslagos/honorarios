@@ -14,8 +14,8 @@
         <p id="boleta-template-status" role="status"></p>
         <canvas id="boleta-template-preview" hidden style="max-width:100%;height:auto;touch-action:none;cursor:crosshair;border:1px solid #ccd9e3"></canvas>
         <?php foreach (['boleta_number'=>'Número', 'boleta_date'=>'Fecha', 'boleta_amount'=>'Total'] as $field => $name): ?>
-            <fieldset style="margin:12px 0">
-                <legend><?=$name?> · coordenadas en %</legend>
+            <fieldset data-boleta-zone="<?=$field?>" style="margin:12px 0">
+                <legend><button class="btn light" type="button" data-mark-zone="<?=$field?>" aria-pressed="false">Marcar <?=$name?></button> · coordenadas en %</legend>
                 <div class="smtp-grid">
                     <?php foreach (['x'=>'Izquierda', 'y'=>'Arriba', 'w'=>'Ancho', 'h'=>'Alto'] as $coordinate => $label): ?>
                         <label><?=$label?><input type="number" min="0" max="100" step="0.01" name="zones[<?=$field?>][<?=$coordinate?>]" value="<?=htmlspecialchars((string) ($boletaTemplate['zones'][$field][$coordinate] ?? ''), ENT_QUOTES, 'UTF-8')?>"></label>

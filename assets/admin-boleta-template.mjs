@@ -9,14 +9,36 @@ const image = document.createElement('canvas');
 const fields = ['boleta_number', 'boleta_date', 'boleta_amount'];
 const colors = ['#b22352', '#087b68', '#145bc3'];
 const input = (name, key) => form.elements.namedItem(`zones[${name}][${key}]`);
-let start, revision = 0;
+let start, drawingField, revision = 0;
+
+function selectZone(name) {
+    if (!fields.includes(name)) return;
+    field.value = name;
+    form.querySelectorAll('[data-mark-zone]').forEach(button => {
+        const active = button.dataset.markZone === name;
+        button.setAttribute('aria-pressed', String(active));
+        button.classList.toggle('light', !active);
+    });
+    if (!canvas.hidden) status.textContent = `Marcando: ${field.selectedOptions[0].textContent}. Arrastra sobre la boleta.`;
+}
+
+field.addEventListener('change', () => selectZone(field.value));
+form.addEventListener('focusin', event => {
+    const group = event.target.closest('[data-boleta-zone]');
+    if (group) selectZone(group.dataset.boletaZone);
+});
+form.querySelectorAll('[data-mark-zone]').forEach(button => button.addEventListener('click', () => {
+    selectZone(button.dataset.markZone);
+    if (!canvas.hidden) canvas.scrollIntoView({block: 'nearest'});
+}));
+selectZone(field.value);
 
 function draw(draft) {
     if (canvas.hidden) return;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
     fields.forEach((name, index) => {
-        const [x, y, w, h] = name === field.value && draft ? draft : ['x','y','w','h'].map(k => Number(input(name,k).value));
+        const [x, y, w, h] = name === drawingField && draft ? draft : ['x','y','w','h'].map(k => Number(input(name,k).value));
         ctx.strokeStyle = colors[index];
         ctx.lineWidth = 3;
         ctx.strokeRect(x * canvas.width / 100, y * canvas.height / 100, w * canvas.width / 100, h * canvas.height / 100);
@@ -46,7 +68,7 @@ picker.addEventListener('change', async () => {
         image.getContext('2d').drawImage(rendered, 0, 0);
         canvas.hidden = false;
         draw();
-        status.textContent = 'Selecciona un campo y arrastra sobre la boleta.';
+        selectZone(field.value);
     } catch {
         if (current === revision) status.textContent = 'No se pudo abrir el PDF de ejemplo.';
     } finally {
@@ -59,14 +81,14 @@ function point(event) {
     return [(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height].map(n => Math.min(100, Math.max(0, n * 100)));
 }
 function box([x,y], [a,b]) { return [Math.min(x,a), Math.min(y,b), Math.abs(x-a), Math.abs(y-b)]; }
-canvas.addEventListener('pointerdown', event => { canvas.setPointerCapture(event.pointerId); start = point(event); });
+canvas.addEventListener('pointerdown', event => { canvas.setPointerCapture(event.pointerId); drawingField = field.value; start = point(event); });
 canvas.addEventListener('pointermove', event => { if (start) draw(box(start,point(event))); });
 canvas.addEventListener('pointercancel', () => { start = null; draw(); });
 canvas.addEventListener('pointerup', event => {
     if (!start) return;
     const zone = box(start, point(event));
     start = null;
-    if (zone[2] >= 1 && zone[3] >= 1) ['x','y','w','h'].forEach((key, index) => { input(field.value,key).value = (Math.floor(zone[index] * 100) / 100).toFixed(2); });
+    if (zone[2] >= 1 && zone[3] >= 1) ['x','y','w','h'].forEach((key, index) => { input(drawingField,key).value = (Math.floor(zone[index] * 100) / 100).toFixed(2); });
     draw();
 });
 form.addEventListener('input', event => { if (event.target.name.startsWith('zones[')) draw(); });
