@@ -3,3 +3,5 @@
 /uploads/anexos/*
 !/uploads/anexos/.htaccess
 /assets/boleta.pdf
+/uploads/paper_archive/*
+!/uploads/paper_archive/.htaccess

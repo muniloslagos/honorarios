@@ -11,6 +11,7 @@ require_once __DIR__ . '/src/report_period_dates.php';
 
 $authUser = requireRole(ROLE_HONORARIO);
 $_SESSION['report_annex_csrf'] ??= bin2hex(random_bytes(32));
+$_SESSION['paper_archive_csrf'] ??= bin2hex(random_bytes(32));
 $dbUser = ensureHonorarioDbUser($authUser);
 $pdo = db();
 require_once __DIR__ . '/src/boleta_template.php';
@@ -40,7 +41,9 @@ if (($_GET['print_report'] ?? '') === '1' && $selectedReportId > 0) {
     if ($dateIssue !== '') { http_response_code(422); header('Content-Type: text/plain; charset=UTF-8'); exit($dateIssue); }
 }
 $wizardStep = max(1, min(4, (int) ($_GET['step'] ?? 2)));
-if ((string) ($_GET['notice'] ?? '') === 'activities_saved') {
+if (($_GET['notice'] ?? '') === 'paper_archived') {
+    $success = 'Informe finalizado. El informe y el certificado firmados en papel quedaron archivados.';
+} elseif ((string) ($_GET['notice'] ?? '') === 'activities_saved') {
     $success = 'Actividades y antecedentes de la boleta guardados correctamente.';
 } elseif ((string) ($_GET['notice'] ?? '') === 'draft_saved') {
     $success = 'Borrador guardado correctamente. Puedes continuar ahora o regresar más tarde.';
@@ -512,6 +515,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array((string) ($_POST['action']
         if ($matterLength > 255) throw new RuntimeException('La materia no puede superar 255 caracteres.');
 
         $certificate = sgdReportDocument($pdo, $reportId, (int) $dbUser['id'], $manual);
+        if (str_starts_with((string) $certificate['stored_path'], 'uploads/paper_archive/')) {
+            sgdJsonResponse(['ok' => false, 'message' => 'El expediente ya está archivado con firma en papel.'], 409);
+        }
         $catalog = sgdCatalog();
         if (!sgdDestinationIsAuthorized($catalog, $mailboxId, $documentTypeId)) {
             throw new SgdApiException('El buzón y tipo documental seleccionados no forman una combinación autorizada por el SGD.', 403);
@@ -584,7 +590,68 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $action = (string) ($_POST['action'] ?? 'create_report');
 
-        if ($action === 'create_report') {
+        if ($action === 'archive_paper_signed') {
+            $selectedReportId = (int) ($_POST['report_id'] ?? 0);
+            $wizardStep = 4;
+            if (!hash_equals($_SESSION['paper_archive_csrf'], (string) ($_POST['csrf'] ?? ''))) throw new RuntimeException('La sesión del formulario venció.');
+            if ($reportSgdEnabled) throw new RuntimeException('El archivo de firmas en papel solo está disponible con SGD desactivado.');
+            $uid = (int) $dbUser['id'];
+            $newFiles = [];
+            $pdo->beginTransaction();
+            try {
+                $lock = $pdo->prepare("SELECT r.*, EXISTS(SELECT 1 FROM signature_requests s WHERE s.report_id=r.id AND s.status IN ('PENDIENTE','FIRMADO')) AS signature_active
+                    FROM monthly_reports r WHERE r.id=? AND r.honorario_user_id=? FOR UPDATE");
+                $lock->execute([$selectedReportId, $uid]);
+                $row = $lock->fetch();
+                if (!$row || $row['status'] !== 'BORRADOR' || $row['signature_active'] || !empty($row['submitted_at'])) {
+                    throw new RuntimeException('El informe no está disponible para archivar firmas en papel.');
+                }
+                $dateIssue = savedReportPeriodDateIssue($pdo, $selectedReportId, $uid);
+                if ($dateIssue !== '') throw new RuntimeException($dateIssue);
+                $files = $pdo->prepare("SELECT file_type FROM monthly_report_files WHERE report_id=? AND file_type IN ('BOLETA','RESPALDO','DECRETO','CONVENIO_FIRMADO')");
+                $files->execute([$selectedReportId]);
+                $types = $files->fetchAll(PDO::FETCH_COLUMN);
+                if (!in_array('BOLETA', $types, true) || !$row['boleta_number'] || !$row['boleta_date'] || (float) $row['boleta_amount'] <= 0) {
+                    throw new RuntimeException('Completa los antecedentes y adjunta la boleta antes de finalizar.');
+                }
+                if ($row['source_type'] === 'MANUAL' && array_diff(['RESPALDO','DECRETO','CONVENIO_FIRMADO'], $types)) {
+                    throw new RuntimeException('Completa los respaldos del informe manual antes de finalizar.');
+                }
+                if ($row['source_type'] === 'CONVENIO') {
+                    $activities = $pdo->prepare('SELECT 1 FROM monthly_report_activities WHERE report_id=? LIMIT 1');
+                    $activities->execute([$selectedReportId]);
+                    if (!$activities->fetchColumn()) throw new RuntimeException('Guarda primero la etapa de actividades.');
+                }
+                if ($row['source_type'] === 'MANUAL') {
+                    $pdo->prepare("INSERT IGNORE INTO monthly_report_file_history (report_id,source_file_id,stage,original_name,stored_path,mime_type,size_bytes)
+                        SELECT report_id,id,'ORIGINAL',original_name,stored_path,mime_type,size_bytes FROM monthly_report_files
+                        WHERE report_id=? AND file_type='RESPALDO' ORDER BY id DESC LIMIT 1")->execute([$selectedReportId]);
+                }
+                $insert = $pdo->prepare("INSERT INTO monthly_report_files (report_id,file_type,original_name,stored_path,mime_type,size_bytes) VALUES (?,?,?,?,'application/pdf',?)");
+                $pdo->prepare("UPDATE monthly_report_files SET file_type='HISTORICO' WHERE report_id=? AND file_type IN ('RESPALDO','CERTIFICADO')")->execute([$selectedReportId]);
+                foreach (['paper_signed_report' => ['RESPALDO', 'informe'], 'paper_signed_certificate' => ['CERTIFICADO', 'certificado']] as $key => [$type, $label]) {
+                    $file = $_FILES[$key] ?? [];
+                    $tmp = (string) ($file['tmp_name'] ?? '');
+                    $size = (int) ($file['size'] ?? 0);
+                    if (($file['error'] ?? null) !== UPLOAD_ERR_OK || !is_uploaded_file($tmp) || $size > 20 * 1024 * 1024 || file_get_contents($tmp, false, null, 0, 5) !== '%PDF-') {
+                        throw new RuntimeException('Adjunta el PDF firmado del ' . $label . ' (máximo 20 MB).');
+                    }
+                    $stored = uploadPdf($file, 'paper_archive/' . bin2hex(random_bytes(16)));
+                    $newFiles[] = $stored['stored_path'];
+                    $insert->execute([$selectedReportId, $type, $stored['original_name'], $stored['stored_path'], $size]);
+                    if ($type === 'RESPALDO') $archivedReportId = (int) $pdo->lastInsertId();
+                }
+                $pdo->prepare("UPDATE monthly_reports SET status='APROBADO', submitted_at=NOW(), director_rejection_observation=NULL, director_rejected_at=NULL, observations=NULL WHERE id=?")->execute([$selectedReportId]);
+                $pdo->prepare("INSERT INTO audit_log (actor_user_id,target_type,target_id,action,detail) VALUES (?,'monthly_report',?,'ARCHIVO_FIRMA_PAPEL',?)")
+                    ->execute([$uid, $selectedReportId, 'Informe firmado archivado: archivo ' . $archivedReportId]);
+                $pdo->commit();
+            } catch (Throwable $exception) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                foreach ($newFiles as $path) @unlink(__DIR__ . '/' . $path);
+                throw $exception;
+            }
+            redirectTo('informe_mensual.php?notice=paper_archived');
+        } elseif ($action === 'create_report') {
             $month = (int) ($_POST['report_month'] ?? 0);
             $year = (int) ($_POST['report_year'] ?? 0);
             $provider = trim((string) ($_POST['provider_name'] ?? ''));
@@ -3572,6 +3639,20 @@ function statusBadge(string $s): string
                                 <p>Abre un solo PDF con el certificado de pago, el informe, los anexos, la boleta de honorarios, el decreto y el convenio.</p>
                                 <button class="btn" type="button" id="openPrintPackage" data-filename="<?php echo htmlspecialchars($printFilename, ENT_QUOTES, 'UTF-8'); ?>" data-documents="<?php echo htmlspecialchars(json_encode($printDocuments, JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8'); ?>">Abrir expediente para imprimir</button>
                                 <p id="printPackageStatus" role="status"></p>
+                                <?php if ((string) $selectedReport['status'] === 'BORRADOR'): ?>
+                                    <form method="post" enctype="multipart/form-data" style="margin-top:20px;text-align:left">
+                                        <input type="hidden" name="action" value="archive_paper_signed">
+                                        <input type="hidden" name="report_id" value="<?php echo $selectedReportId; ?>">
+                                        <input type="hidden" name="csrf" value="<?php echo htmlspecialchars($_SESSION['paper_archive_csrf'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <h3>Archivar documentos firmados</h3>
+                                        <p>Después de firmar en papel, adjunta solo el informe y el certificado de pago firmados. Los demás respaldos se conservan.</p>
+                                        <div class="field-group field-group-2">
+                                            <label>Informe firmado (PDF)<input type="file" name="paper_signed_report" accept="application/pdf" required></label>
+                                            <label>Certificado de pago firmado (PDF)<input type="file" name="paper_signed_certificate" accept="application/pdf" required></label>
+                                        </div>
+                                        <button class="btn" type="submit" style="margin-top:12px">Archivar y finalizar informe</button>
+                                    </form>
+                                <?php endif; ?>
                             <?php elseif ($selectedIsConvenio): ?>
                                 <h3>Informe listo para firmar</h3>
                                 <p>Al continuar, recibirás en tu correo un enlace personal para firmar el informe. Después de tu firma se enviará automáticamente al buzón del director correspondiente.</p>
@@ -3633,6 +3714,7 @@ function statusBadge(string $s): string
                             $functionsForAgreement = $agreementFunctionsMap[$agreementId] ?? [];
                             $uploadedReportPdf = $pdfFilesByReport[$reportId] ?? null;
                             $certificateFile = $certificateFilesByReport[$reportId] ?? null;
+                            $paperArchived = str_starts_with((string) ($certificateFile['stored_path'] ?? ''), 'uploads/paper_archive/');
                             $certificateSgdSubmission = $sgdSubmissionsByReport[$reportId] ?? null;
                             $certificateInSgd = $certificateSgdSubmission !== null
                                 && trim((string) ($certificateSgdSubmission['sgd_document_id'] ?? '')) !== '';
@@ -3696,7 +3778,7 @@ function statusBadge(string $s): string
                                     <?php if ($isConvenio && ($isFinalizedReport || $isSignedReportPdf || $isPendingEmployeeSignature)): ?>
                                     <div class="action-box">
                                         <?php if ($isFinalizedReport && $uploadedReportPdf !== null): ?>
-                                        <h4>Proceso de firmas finalizado</h4>
+                                        <h4><?php echo $paperArchived ? 'Firmas en papel archivadas' : 'Proceso de firmas finalizado'; ?></h4>
                                         <div class="uploaded-pdf-actions">
                                             <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver informe</button>
                                             <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=CERTIFICATE&amp;report_id=<?php echo $reportId; ?>">Ver certificado</button>
@@ -3706,7 +3788,7 @@ function statusBadge(string $s): string
                                                     <span class="btn btn-muted btn-sm">Por recibir en SGD · Firma solicitada</span>
                                                     <button class="btn btn-ghost btn-sm" type="button" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
                                                 <?php else: ?>
-                                                    <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button><?php endif; ?>
+                                                    <?php if ($reportSgdEnabled && !$paperArchived): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button><?php endif; ?>
                                                 <?php endif; ?>
                                             <?php endif; ?>
                                         </div>
@@ -3738,7 +3820,7 @@ function statusBadge(string $s): string
                                     </div>
                                     <?php elseif (!$isConvenio && !$canCompleteActivities): ?>
                                     <div class="action-box">
-                                        <h4><?php echo $isFinalizedReport ? 'Proceso de firmas finalizado' : ($isSentToDirector ? 'Enviado a Firma (Director(a))' : ($isPendingEmployeeSignature ? 'Enviado a Firma (Funcionario)' : 'Adjuntar informe firmado en PDF')); ?></h4>
+                                        <h4><?php echo $isFinalizedReport ? ($paperArchived ? 'Firmas en papel archivadas' : 'Proceso de firmas finalizado') : ($isSentToDirector ? 'Enviado a Firma (Director(a))' : ($isPendingEmployeeSignature ? 'Enviado a Firma (Funcionario)' : 'Adjuntar informe firmado en PDF')); ?></h4>
                                         <?php if (!$isPendingEmployeeSignature && !$isSignedReportPdf && !$isSentToDirector && !$isFinalizedReport): ?>
                                             <form method="post" enctype="multipart/form-data" class="manual-boleta-form" style="display:grid;grid-template-columns:1fr 1fr 1fr 1.4fr auto;gap:8px;margin-bottom:12px;align-items:end">
                                                 <input type="hidden" name="action" value="save_manual_boleta"><input type="hidden" name="report_id" value="<?php echo $reportId; ?>">
@@ -3768,7 +3850,7 @@ function statusBadge(string $s): string
                                                                     <span class="btn btn-muted btn-sm">Por recibir en SGD · Firma solicitada</span>
                                                                     <button class="btn btn-ghost btn-sm" type="button" data-sgd-status="<?php echo $reportId; ?>">Consultar estado en SGD</button>
                                                                 <?php else: ?>
-                                                                    <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button><?php endif; ?>
+                                                                    <?php if ($reportSgdEnabled && !$paperArchived): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>"><?php echo $certificateSgdSubmission !== null ? 'Reintentar envío a SGD' : 'Enviar a firma en SGD'; ?></button><?php endif; ?>
                                                                 <?php endif; ?>
                                                             <?php endif; ?>
                                                         <?php endif; ?>
@@ -3832,6 +3914,14 @@ function statusBadge(string $s): string
         </div>
     </div>
 
+    <dialog id="boletaReadingDialog" aria-labelledby="boletaReadingTitle"
+            style="width:min(380px,calc(100% - 2rem));border:1px solid #cbdde8;border-radius:14px;padding:24px;text-align:center;color:#15324b;">
+        <h3 id="boletaReadingTitle" role="status">Leyendo datos de la boleta…</h3>
+        <progress id="boletaReadingProgress" aria-label="Lectura en curso" style="accent-color:#087286"></progress>
+        <form method="dialog" style="margin-top:16px">
+            <button class="btn btn-ghost" type="submit">Ingresar manualmente</button>
+        </form>
+    </dialog>
     <script src="assets/vendor/pdf-lib.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script>
@@ -3941,6 +4031,11 @@ function statusBadge(string $s): string
         if (document.getElementById('wizardActivitiesForm') || document.getElementById('wizardManualBoletaForm')) {
             import('./assets/boleta-pdf.mjs').then(module => module.warmBoletaOcr()).catch(() => {});
         }
+        const boletaReadingDialog = document.getElementById('boletaReadingDialog');
+        let activeBoletaReading;
+        boletaReadingDialog.addEventListener('close', () => {
+            if (!boletaReadingDialog.open) activeBoletaReading?.abort();
+        });
         document.querySelectorAll('input[type="file"][name="boleta_pdf"], input[type="file"][name="boleta_pdf_manual"]').forEach((input) => {
             const fields = Object.fromEntries(['boleta_number', 'boleta_date', 'boleta_amount'].map((name) => [name, input.form.elements.namedItem(name)]));
             if (Object.values(fields).some((field) => !field)) return;
@@ -3958,13 +4053,17 @@ function statusBadge(string $s): string
                 const original = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
                 reading = new AbortController();
                 const signal = reading.signal;
+                const controller = reading;
+                activeBoletaReading?.abort();
+                activeBoletaReading = controller;
                 feedback.textContent = 'Leyendo datos de la boleta…';
                 try {
+                    if (typeof boletaReadingDialog.showModal === 'function' && !boletaReadingDialog.open) boletaReadingDialog.showModal();
                     const {readBoleta} = await import('./assets/boleta-pdf.mjs');
                     const data = await readBoleta(file, {signal, zones: boletaZones, onOcr: () => {
                         if (currentRevision === revision) feedback.textContent = 'Reconociendo la boleta con OCR en este navegador…';
                     }});
-                    if (currentRevision !== revision) return;
+                    if (currentRevision !== revision || signal.aborted) return;
                     let filled = 0;
                     for (const [name, field] of Object.entries(fields)) {
                         if (data[name] != null && field.value === original[name]) {
@@ -3981,6 +4080,12 @@ function statusBadge(string $s): string
                         : error.message === 'ocr-assets'
                             ? 'No se pudo iniciar o ejecutar el OCR. Ingresa los datos manualmente; el PDF sigue adjunto.'
                             : 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente; el PDF sigue adjunto.';
+                } finally {
+                    if (signal.aborted && currentRevision === revision) feedback.textContent = 'Ingresa los datos manualmente; el PDF sigue adjunto.';
+                    if (activeBoletaReading === controller) {
+                        activeBoletaReading = undefined;
+                        if (boletaReadingDialog.open) boletaReadingDialog.close();
+                    }
                 }
             });
         });

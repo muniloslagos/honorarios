@@ -294,6 +294,7 @@ $selectedDirection = (int) ($_GET['direction_id'] ?? ($boxes[0]['id'] ?? 0));
 $reports = [];
 if ($selectedDirection > 0) {
     $reportsStmt = $pdo->prepare("SELECT r.id,r.report_month,r.report_year,r.provider_name,r.submitted_at,r.director_signed_at,r.director_capacity,f.id AS file_id,du.full_name AS director_name
+                                  , f.stored_path AS report_storage_path
                                   FROM monthly_reports r INNER JOIN monthly_report_files f ON f.id=(SELECT MAX(f2.id) FROM monthly_report_files f2 WHERE f2.report_id=r.id AND f2.file_type='RESPALDO')
                                   INNER JOIN director_directions dd ON dd.direction_id=r.direction_id AND dd.director_profile_id=:profile
                                   LEFT JOIN system_users du ON du.id=r.reviewed_by_director_user_id
@@ -395,9 +396,13 @@ textarea{width:100%;min-height:120px;padding:10px}
             <h3><?=htmlspecialchars((string) $r['provider_name'], ENT_QUOTES, 'UTF-8')?> &mdash; <?=htmlspecialchars((string) ($reportMonthNames[(int) $r['report_month']] ?? $r['report_month']), ENT_QUOTES, 'UTF-8')?> de <?=(int) $r['report_year']?></h3>
             <?php if($view === 'signed'): ?>
                 <p class="muted">
+                    <?php if (str_starts_with((string) $r['report_storage_path'], 'uploads/paper_archive/')): ?>
+                        Firmas en papel archivadas.
+                    <?php else: ?>
                     Firmado por <?=htmlspecialchars((string) ($r['director_name'] ?: 'Director(a)'), ENT_QUOTES, 'UTF-8')?>
                     <?=($r['director_capacity'] ?? '') === 'SUBROGANTE' ? 'como Director(a) subrogante' : 'como Director(a)'?>.
                     <?php if(!empty($r['director_signed_at'])): ?>Fecha: <?=htmlspecialchars((string) $r['director_signed_at'], ENT_QUOTES, 'UTF-8')?>.<?php endif; ?>
+                    <?php endif; ?>
                 </p>
             <?php endif; ?>
             </div>
