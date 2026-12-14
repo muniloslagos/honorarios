@@ -8,31 +8,9 @@ require_once __DIR__ . '/src/convenio_report_pdf.php';
 require_once __DIR__ . '/src/sgd_certificate.php';
 require_once __DIR__ . '/src/report_workflow_settings.php';
 require_once __DIR__ . '/src/report_period_dates.php';
-require_once __DIR__ . '/src/boleta_reader.php';
 
 $authUser = requireRole(ROLE_HONORARIO);
-$_SESSION['boleta_extract_csrf'] ??= bin2hex(random_bytes(32));
 $_SESSION['report_annex_csrf'] ??= bin2hex(random_bytes(32));
-if (($_GET['action'] ?? '') === 'extract_boleta') {
-    header('Content-Type: application/json; charset=UTF-8');
-    header('Cache-Control: no-store');
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !hash_equals($_SESSION['boleta_extract_csrf'], (string) ($_POST['csrf'] ?? ''))) {
-        http_response_code(403);
-        echo '{}';
-        exit;
-    }
-    session_write_close();
-    $file = $_FILES['archivo'] ?? [];
-    $path = $file['tmp_name'] ?? '';
-    if (($file['error'] ?? null) !== UPLOAD_ERR_OK || !is_uploaded_file($path)
-        || ($file['size'] ?? 0) > 20 * 1024 * 1024 || file_get_contents($path, false, null, 0, 5) !== '%PDF-') {
-        http_response_code(422);
-        echo '{}';
-        exit;
-    }
-    echo json_encode((object) readBoletaFields($path));
-    exit;
-}
 $dbUser = ensureHonorarioDbUser($authUser);
 $pdo = db();
 $reportSgdEnabled = reportSgdSetting($pdo) ?? true;
@@ -3964,24 +3942,18 @@ function statusBadge(string $s): string
             const feedback = document.createElement('small');
             feedback.setAttribute('role', 'status');
             input.after(feedback);
-            let request;
+            let revision = 0;
             input.addEventListener('change', async () => {
-                request?.abort();
+                const currentRevision = ++revision;
                 const file = input.files[0];
                 feedback.textContent = '';
                 if (!file) return;
-                request = new AbortController();
-                const signal = request.signal;
                 const original = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
-                const body = new FormData();
-                body.append('archivo', file);
-                body.append('csrf', <?php echo json_encode($_SESSION['boleta_extract_csrf']); ?>);
                 feedback.textContent = 'Leyendo datos de la boleta…';
                 try {
-                    const response = await fetch('?action=extract_boleta', {method: 'POST', body, signal});
-                    if (!response.ok) throw new Error();
-                    const data = await response.json();
-                    if (signal.aborted) return;
+                    const {readBoleta} = await import('./assets/boleta-pdf.mjs');
+                    const data = await readBoleta(file);
+                    if (currentRevision !== revision) return;
                     let filled = 0;
                     for (const [name, field] of Object.entries(fields)) {
                         if (data[name] != null && field.value === original[name]) {
@@ -3989,12 +3961,13 @@ function statusBadge(string $s): string
                             filled++;
                         }
                     }
-                    const detected = Object.keys(data).length;
                     feedback.textContent = filled === 3 ? 'Datos extraídos. Revísalos antes de guardar.'
-                        : detected > 0 ? 'Revisa los datos y completa manualmente los que falten.'
-                            : 'No se detectaron datos en la boleta. Puedes ingresarlos manualmente sin volver a adjuntar el PDF.';
+                        : 'Revisa los datos y completa manualmente los que falten. El PDF sigue adjunto.';
                 } catch (error) {
-                    if (!signal.aborted) feedback.textContent = 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente.';
+                    if (currentRevision !== revision) return;
+                    feedback.textContent = error.message === 'copy-restricted'
+                        ? 'Este PDF restringe la copia de texto. Ingresa los datos manualmente; el PDF sigue adjunto.'
+                        : 'No fue posible leer la boleta automáticamente. Ingresa los datos manualmente; el PDF sigue adjunto.';
                 }
             });
         });

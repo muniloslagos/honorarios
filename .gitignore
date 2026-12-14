@@ -3,4 +3,3 @@
 /uploads/anexos/*
 !/uploads/anexos/.htaccess
 /assets/boleta.pdf
-/dependencies/boleta/vendor/
