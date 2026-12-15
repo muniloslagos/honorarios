@@ -362,31 +362,6 @@ if ((string) ($_GET['action'] ?? '') === 'view_uploaded_pdf') {
     readfile($resolvedPath);
     exit;
 }
-function sendVisualPdfPrintCopy(string $path): never
-{
-    $process = function_exists('proc_open') ? @proc_open([
-        envValue('BOLETA_PYTHON', 'python'), __DIR__ . '/src/pdf_print_copy.py', $path,
-    ], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'a']], $pipes, null, null, ['bypass_shell' => true]) : false;
-    if (is_resource($process)) {
-        fclose($pipes[0]);
-        $pdf = stream_get_contents($pipes[1], 64 * 1024 * 1024 + 1);
-        fclose($pipes[1]);
-        $status = proc_close($process);
-        if ($status === 0 && is_string($pdf) && str_starts_with($pdf, '%PDF-')) {
-            header('Content-Type: application/pdf');
-            header('Cache-Control: private, no-store');
-            echo $pdf;
-            exit;
-        }
-    }
-    http_response_code(422);
-    header('Content-Type: text/plain; charset=UTF-8');
-    exit(match ($status ?? null) {
-        3 => 'El PDF requiere contraseña o no permite imprimir. Adjunta una versión autorizada para impresión.',
-        4 => 'El PDF supera el tamaño o el número de páginas permitidos para la copia de impresión.',
-        default => 'El servidor no pudo crear la copia de impresión del PDF protegido.',
-    });
-}
 
 if (($_GET['action'] ?? '') === 'view_annex_pdf' && $selectedReportId > 0) {
     $annexStmt = $pdo->prepare("SELECT f.stored_path FROM monthly_report_files f JOIN monthly_reports r ON r.id = f.report_id
@@ -401,7 +376,6 @@ if (($_GET['action'] ?? '') === 'view_annex_pdf' && $selectedReportId > 0) {
         exit('Anexo no disponible.');
     }
     header('Content-Type: application/pdf');
-    if (!$reportSgdEnabled && ($_GET['visual_print_copy'] ?? '') === '1') sendVisualPdfPrintCopy($resolved);
     header('Content-Disposition: inline; filename="anexo.pdf"');
     header('X-Content-Type-Options: nosniff');
     header('Cache-Control: private, no-store');
@@ -437,7 +411,6 @@ if ((string) ($_GET['action'] ?? '') === 'view_document_pdf' && $selectedReportI
         http_response_code(404); header('Content-Type: text/plain; charset=UTF-8'); echo 'Documento no disponible.'; exit;
     }
     header('Content-Type: application/pdf');
-    if (!$reportSgdEnabled && ($_GET['visual_print_copy'] ?? '') === '1') sendVisualPdfPrintCopy($resolved);
     header('Content-Disposition: inline; filename="' . strtolower($documentType) . '_' . $selectedReportId . '.pdf"');
     header('Content-Length: ' . filesize($resolved));
     header('X-Content-Type-Options: nosniff');
@@ -4458,16 +4431,22 @@ function statusBadge(string $s): string
                 }
             });
 
-            const mergePrintDocuments = async function (documents, filename, pdfLib, readDocument) {
+            const mergePrintDocuments = async function (documents, filename, pdfLib, readDocument, onVisualCopy) {
                 const merged = await pdfLib.PDFDocument.create();
                 merged.setTitle(filename.replace(/\.pdf$/i, ''));
                 for (const documentInfo of documents) {
+                    const original = await readDocument(documentInfo);
                     let source;
                     try {
-                        source = await pdfLib.PDFDocument.load(await readDocument(documentInfo));
+                        source = await pdfLib.PDFDocument.load(original);
                     } catch (error) {
                         if (error.name !== 'EncryptedPDFError' && !/is encrypted/i.test(error.message)) throw error;
-                        source = await pdfLib.PDFDocument.load(await readDocument(documentInfo, true));
+                        onVisualCopy(documentInfo.name);
+                        let renderer;
+                        try { renderer = await import('./assets/print-pdf.mjs'); }
+                        catch (loadError) { throw new Error('No se pudo cargar PDF.js para imprimir: ' + documentInfo.name + '.'); }
+                        await renderer.appendVisualPrintPages(merged, original, documentInfo.name);
+                        continue;
                     }
                     if (!source.getPageCount()) throw new Error('El documento no tiene páginas: ' + documentInfo.name + '.');
                     const pages = await merged.copyPages(source, source.getPageIndices());
@@ -4487,15 +4466,15 @@ function statusBadge(string $s): string
                 try {
                     const filename = printPackageButton.dataset.filename;
                     const documents = JSON.parse(printPackageButton.dataset.documents);
-                    const bytes = await mergePrintDocuments(documents, filename, window.PDFLib, async ({name, url}, visualCopy = false) => {
-                        status.textContent = (visualCopy ? 'Preparando copia para imprimir: ' : 'Preparando: ') + name + '…';
-                        const response = await fetch(url + (visualCopy ? '&visual_print_copy=1' : ''), {cache: 'no-store'});
+                    const bytes = await mergePrintDocuments(documents, filename, window.PDFLib, async ({name, url}) => {
+                        status.textContent = 'Preparando: ' + name + '…';
+                        const response = await fetch(url, {cache: 'no-store'});
                         if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) {
                             const detail = response.status === 422 ? (await response.text()).slice(0, 400) : '';
                             throw new Error('No se pudo abrir: ' + name + '.' + (detail ? ' ' + detail : ' Revisa que el PDF esté disponible.'));
                         }
                         return response.arrayBuffer();
-                    });
+                    }, name => { status.textContent = 'Preparando copia en el navegador: ' + name + '…'; });
                     if (printPackageUrl) URL.revokeObjectURL(printPackageUrl);
                     printPackageUrl = URL.createObjectURL(new Blob([bytes], {type: 'application/pdf'}));
                     printPackageButton.dataset.previewPdf = printPackageUrl;
