@@ -3751,7 +3751,21 @@ function statusBadge(string $s): string
                                         <form method="post"><input type="hidden" name="action" value="reopen_rejected"><input type="hidden" name="report_id" value="<?php echo $reportId; ?>"><button class="btn btn-sm" type="submit">Corregir y enviar nuevamente</button></form>
                                     </div>
                                     <?php endif; ?>
-                                    <?php if ($isConvenio && ($isFinalizedReport || $isSignedReportPdf || $isPendingEmployeeSignature)): ?>
+                                    <?php if ($paperArchived && $isFinalizedReport && $uploadedReportPdf !== null): ?>
+                                        <?php
+                                        $signedDocuments = [[
+                                            'title' => $paperCombined ? 'Informe y certificado de pago firmados' : 'Informe firmado',
+                                            'url' => 'informe_mensual.php?action=view_uploaded_pdf&file_id=' . (int) $uploadedReportPdf['id'],
+                                        ]];
+                                        if (!$paperCombined) {
+                                            $signedDocuments[] = ['title' => 'Certificado de pago firmado', 'url' => 'informe_mensual.php?action=view_document_pdf&type=CERTIFICATE&report_id=' . $reportId];
+                                        }
+                                        if (isset($paperExtrasByReport[$reportId])) {
+                                            $signedDocuments[] = ['title' => 'Otros documentos firmados', 'url' => 'informe_mensual.php?action=view_uploaded_pdf&file_id=' . (int) $paperExtrasByReport[$reportId]['id']];
+                                        }
+                                        ?>
+                                        <button class="btn btn-ghost btn-sm" type="button" data-signed-documents="<?php echo htmlspecialchars(json_encode($signedDocuments, JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8'); ?>">Ver documentos firmados</button>
+                                    <?php elseif ($isConvenio && ($isFinalizedReport || $isSignedReportPdf || $isPendingEmployeeSignature)): ?>
                                     <div class="action-box">
                                         <?php if ($isFinalizedReport && $uploadedReportPdf !== null): ?>
                                         <h4><?php echo $paperArchived ? 'Firmas en papel archivadas' : 'Proceso de firmas finalizado'; ?></h4>
@@ -3871,9 +3885,6 @@ function statusBadge(string $s): string
                                             </form>
                                         <?php endif; ?>
                                     </div>
-                                    <?php endif; ?>
-                                    <?php if (isset($paperExtrasByReport[$reportId])): ?>
-                                        <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $paperExtrasByReport[$reportId]['id']; ?>">Ver otros documentos firmados</button>
                                     <?php endif; ?>
                                 </div>
                             </td>
@@ -4305,6 +4316,7 @@ function statusBadge(string $s): string
             const pdfDocumentPrevious = document.getElementById('pdfDocumentPrevious');
             const pdfDocumentNext = document.getElementById('pdfDocumentNext');
             const reviewDocumentButtons = Array.from(document.querySelectorAll('[data-review-document]'));
+            let activePreviewDocuments = [];
             let reviewDocumentIndex = -1;
             let previewOpener = null;
             let draftPreviewUrl = '';
@@ -4313,27 +4325,31 @@ function statusBadge(string $s): string
             const printPackageDownload = document.getElementById('downloadPrintPackage');
 
             const selectReviewDocument = function (index) {
-                const source = reviewDocumentButtons[index];
+                const source = activePreviewDocuments[index];
                 if (!source) return;
                 reviewDocumentIndex = index;
-                pdfPreviewFrame.src = source.dataset.previewPdf;
-                pdfTitle.textContent = source.dataset.reviewDocument;
-                pdfPreviewFrame.title = 'Vista previa: ' + source.dataset.reviewDocument;
+                pdfPreviewFrame.src = source.url;
+                pdfTitle.textContent = source.title;
+                pdfPreviewFrame.title = 'Vista previa: ' + source.title;
                 Array.from(pdfDocumentNavList.children).forEach((item, itemIndex) => {
                     if (itemIndex === index) item.setAttribute('aria-current', 'true');
                     else item.removeAttribute('aria-current');
                 });
                 pdfDocumentPrevious.disabled = index === 0;
-                pdfDocumentNext.disabled = index === reviewDocumentButtons.length - 1;
+                pdfDocumentNext.disabled = index === activePreviewDocuments.length - 1;
             };
-            reviewDocumentButtons.forEach((source, index) => {
-                const item = document.createElement('button');
-                item.type = 'button';
-                item.className = 'btn btn-ghost btn-sm';
-                item.textContent = source.dataset.reviewDocument;
-                item.addEventListener('click', () => selectReviewDocument(index));
-                pdfDocumentNavList.append(item);
-            });
+            const renderPreviewNav = function (documents) {
+                activePreviewDocuments = documents;
+                pdfDocumentNavList.replaceChildren();
+                documents.forEach((source, index) => {
+                    const item = document.createElement('button');
+                    item.type = 'button';
+                    item.className = 'btn btn-ghost btn-sm';
+                    item.textContent = source.title;
+                    item.addEventListener('click', () => selectReviewDocument(index));
+                    pdfDocumentNavList.append(item);
+                });
+            };
             pdfDocumentPrevious.addEventListener('click', () => selectReviewDocument(reviewDocumentIndex - 1));
             pdfDocumentNext.addEventListener('click', () => selectReviewDocument(reviewDocumentIndex + 1));
 
@@ -4369,7 +4385,11 @@ function statusBadge(string $s): string
             const openPdfPreview = function (button) {
                     if (!pdfPreviewModal || !pdfPreviewFrame) return;
                     previewOpener = button;
-                    const reviewIndex = reviewDocumentButtons.indexOf(button);
+                    const signed = button.dataset.signedDocuments;
+                    const reviewIndex = signed ? 0 : reviewDocumentButtons.indexOf(button);
+                    if (reviewIndex >= 0) renderPreviewNav(signed ? JSON.parse(signed) : reviewDocumentButtons.map(source => ({
+                        title: source.dataset.reviewDocument, url: source.dataset.previewPdf,
+                    })));
                     pdfDocumentNav.hidden = reviewIndex < 0;
                     if (reviewIndex >= 0) selectReviewDocument(reviewIndex);
                     else pdfPreviewFrame.src = button.dataset.previewPdf || '';
@@ -4407,7 +4427,7 @@ function statusBadge(string $s): string
                 });
             }
             document.addEventListener('click', function (event) {
-                const button = event.target.closest('[data-preview-pdf]');
+                const button = event.target.closest('[data-preview-pdf], [data-signed-documents]');
                 if (button) openPdfPreview(button);
             });
 
