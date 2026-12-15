@@ -328,7 +328,7 @@ if ((string) ($_GET['action'] ?? '') === 'view_uploaded_pdf') {
                                FROM monthly_report_files f
                                INNER JOIN monthly_reports r ON r.id = f.report_id
                                WHERE f.id = :id
-                                 AND f.file_type = \'RESPALDO\'
+                                 AND (f.file_type = \'RESPALDO\' OR (f.file_type = \'OTRO\' AND f.stored_path LIKE \'uploads/paper_archive_extras/%\'))
                                  AND r.honorario_user_id = :uid
                                LIMIT 1');
     $fileStmt->execute(['id' => $fileId, 'uid' => $dbUser['id']]);
@@ -602,14 +602,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $insert = $pdo->prepare("INSERT INTO monthly_report_files (report_id,file_type,original_name,stored_path,mime_type,size_bytes) VALUES (?,?,?,?,'application/pdf',?)");
                 $pdo->prepare("UPDATE monthly_report_files SET file_type='HISTORICO' WHERE report_id=? AND file_type IN ('RESPALDO','CERTIFICADO')")->execute([$selectedReportId]);
-                foreach (['paper_signed_report' => ['RESPALDO', 'informe'], 'paper_signed_certificate' => ['CERTIFICADO', 'certificado']] as $key => [$type, $label]) {
+                foreach (['paper_signed_package' => ['RESPALDO', 'informe y certificado firmados', 'paper_archive'], 'paper_signed_other' => ['OTRO', 'otros documentos firmados', 'paper_archive_extras']] as $key => [$type, $label, $folder]) {
                     $file = $_FILES[$key] ?? [];
+                    if ($type === 'OTRO' && ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) continue;
                     $tmp = (string) ($file['tmp_name'] ?? '');
                     $size = (int) ($file['size'] ?? 0);
                     if (($file['error'] ?? null) !== UPLOAD_ERR_OK || !is_uploaded_file($tmp) || $size > 20 * 1024 * 1024 || file_get_contents($tmp, false, null, 0, 5) !== '%PDF-') {
-                        throw new RuntimeException('Adjunta el PDF firmado del ' . $label . ' (máximo 20 MB).');
+                        throw new RuntimeException('Adjunta un PDF válido para: ' . $label . ' (máximo 20 MB).');
                     }
-                    $stored = uploadPdf($file, 'paper_archive/' . bin2hex(random_bytes(16)));
+                    $stored = uploadPdf($file, $folder . '/' . bin2hex(random_bytes(16)));
                     $newFiles[] = $stored['stored_path'];
                     $insert->execute([$selectedReportId, $type, $stored['original_name'], $stored['stored_path'], $size]);
                     if ($type === 'RESPALDO') $archivedReportId = (int) $pdo->lastInsertId();
@@ -1776,17 +1777,22 @@ $reportsStmt->execute(['uid' => $dbUser['id']]);
 $reports = $reportsStmt->fetchAll();
 
 $pdfFilesByReport = [];
+$paperExtrasByReport = [];
 if (count($reports) > 0) {
-    $pdfFileStmt = $pdo->prepare('SELECT f.id, f.report_id, f.original_name, f.size_bytes,
+    $pdfFileStmt = $pdo->prepare('SELECT f.id, f.report_id, f.original_name, f.size_bytes, f.file_type, f.stored_path,
                                          EXISTS(SELECT 1 FROM signature_requests sr WHERE sr.report_file_id = f.id AND sr.status = \'FIRMADO\') AS is_signed,
                                          EXISTS(SELECT 1 FROM signature_requests sr WHERE sr.report_file_id = f.id AND sr.status = \'PENDIENTE\') AS is_pending_signature
                                   FROM monthly_report_files f
                                   INNER JOIN monthly_reports r ON r.id = f.report_id
-                                  WHERE r.honorario_user_id = :uid AND f.file_type = \'RESPALDO\'
+                                  WHERE r.honorario_user_id = :uid AND (f.file_type = \'RESPALDO\' OR (f.file_type = \'OTRO\' AND f.stored_path LIKE \'uploads/paper_archive_extras/%\'))
                                   ORDER BY f.id DESC');
     $pdfFileStmt->execute(['uid' => $dbUser['id']]);
     foreach ($pdfFileStmt->fetchAll() as $pdfFileRow) {
         $reportKey = (int) $pdfFileRow['report_id'];
+        if ($pdfFileRow['file_type'] === 'OTRO') {
+            $paperExtrasByReport[$reportKey] = $pdfFileRow;
+            continue;
+        }
         if (!isset($pdfFilesByReport[$reportKey])) {
             $pdfFilesByReport[$reportKey] = $pdfFileRow;
         }
@@ -3616,8 +3622,8 @@ function statusBadge(string $s): string
                                         <h3>Archivar documentos firmados</h3>
                                         <p>Después de firmar en papel, adjunta solo el informe y el certificado de pago firmados. Los demás respaldos se conservan.</p>
                                         <div class="field-group field-group-2">
-                                            <label>Informe firmado (PDF)<input type="file" name="paper_signed_report" accept="application/pdf" required></label>
-                                            <label>Certificado de pago firmado (PDF)<input type="file" name="paper_signed_certificate" accept="application/pdf" required></label>
+                                            <label>1. Adjuntar informe firmado y certificado de pago (un solo PDF)<input type="file" name="paper_signed_package" accept="application/pdf" data-pdf-picker required></label>
+                                            <label>2. Adjuntar otros documentos firmados (PDF opcional)<input type="file" name="paper_signed_other" accept="application/pdf" data-pdf-picker></label>
                                         </div>
                                         <button class="btn" type="submit" style="margin-top:12px">Archivar y finalizar informe</button>
                                     </form>
@@ -3683,7 +3689,8 @@ function statusBadge(string $s): string
                             $functionsForAgreement = $agreementFunctionsMap[$agreementId] ?? [];
                             $uploadedReportPdf = $pdfFilesByReport[$reportId] ?? null;
                             $certificateFile = $certificateFilesByReport[$reportId] ?? null;
-                            $paperArchived = str_starts_with((string) ($certificateFile['stored_path'] ?? ''), 'uploads/paper_archive/');
+                            $paperCombined = $certificateFile === null && str_starts_with((string) ($uploadedReportPdf['stored_path'] ?? ''), 'uploads/paper_archive/');
+                            $paperArchived = $paperCombined || str_starts_with((string) ($certificateFile['stored_path'] ?? ''), 'uploads/paper_archive/');
                             $certificateSgdSubmission = $sgdSubmissionsByReport[$reportId] ?? null;
                             $certificateInSgd = $certificateSgdSubmission !== null
                                 && trim((string) ($certificateSgdSubmission['sgd_document_id'] ?? '')) !== '';
@@ -3749,9 +3756,11 @@ function statusBadge(string $s): string
                                         <?php if ($isFinalizedReport && $uploadedReportPdf !== null): ?>
                                         <h4><?php echo $paperArchived ? 'Firmas en papel archivadas' : 'Proceso de firmas finalizado'; ?></h4>
                                         <div class="uploaded-pdf-actions">
-                                            <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver informe</button>
+                                            <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>"><?php echo $paperCombined ? 'Ver informe y certificado firmados' : 'Ver informe'; ?></button>
+                                            <?php if (!$paperCombined): ?>
                                             <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=CERTIFICATE&amp;report_id=<?php echo $reportId; ?>">Ver certificado</button>
                                             <button class="btn btn-ghost btn-sm" type="button" data-print-bundle="<?php echo $reportId; ?>" title="Unir e imprimir expediente" aria-label="Unir e imprimir informe, boleta, certificado, decreto y convenio">🖨</button>
+                                            <?php endif; ?>
                                             <?php if ($certificateFile !== null && sgdIsConfigured() && $sgdStorageReady): ?>
                                                 <?php if ($certificateInSgd): ?>
                                                     <span class="btn btn-muted btn-sm">Por recibir en SGD · Firma solicitada</span>
@@ -3810,8 +3819,8 @@ function statusBadge(string $s): string
                                                         <button class="btn btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver Informe</button>
                                                         <?php if ($reportSgdEnabled): ?><button class="btn btn-sm" type="button" data-sgd-send="<?php echo $reportId; ?>" data-sgd-kind="manual">Enviar al SGD</button><?php endif; ?>
                                                     <?php elseif ($isFinalizedReport || $isSignedReportPdf): ?>
-                                                        <button class="btn btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>">Ver Informe</button>
-                                                        <?php if ($isFinalizedReport): ?>
+                                                        <button class="btn btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $uploadedReportPdf['id']; ?>"><?php echo $paperCombined ? 'Ver informe y certificado firmados' : 'Ver informe'; ?></button>
+                                                        <?php if ($isFinalizedReport && !$paperCombined): ?>
                                                             <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_document_pdf&amp;type=CERTIFICATE&amp;report_id=<?php echo $reportId; ?>">Ver certificado</button>
                                                             <button class="btn btn-ghost btn-sm" type="button" data-print-bundle="<?php echo $reportId; ?>" title="Unir e imprimir expediente" aria-label="Unir e imprimir informe, boleta, certificado, decreto y convenio">🖨</button>
                                                             <?php if ($certificateFile !== null && sgdIsConfigured() && $sgdStorageReady): ?>
@@ -3862,6 +3871,9 @@ function statusBadge(string $s): string
                                             </form>
                                         <?php endif; ?>
                                     </div>
+                                    <?php endif; ?>
+                                    <?php if (isset($paperExtrasByReport[$reportId])): ?>
+                                        <button class="btn btn-ghost btn-sm" type="button" data-preview-pdf="informe_mensual.php?action=view_uploaded_pdf&amp;file_id=<?php echo (int) $paperExtrasByReport[$reportId]['id']; ?>">Ver otros documentos firmados</button>
                                     <?php endif; ?>
                                 </div>
                             </td>
