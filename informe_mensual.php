@@ -2220,9 +2220,10 @@ function statusBadge(string $s): string
             background: rgba(10, 26, 43, .52);
             z-index: 220;
         }
-        .pdf-preview-box {
-            width: min(1100px, 96vw);
-            height: min(850px, 92vh);
+        .modal-box.pdf-preview-box {
+            width: min(1440px, 100%);
+            height: 100%;
+            max-height: none;
             display: flex;
             flex-direction: column;
         }
@@ -2230,6 +2231,7 @@ function statusBadge(string $s): string
             width: 100%;
             flex: 1;
             min-height: 0;
+            min-width: 0;
             border: 0;
             background: #eef2f6;
         }
@@ -2249,10 +2251,11 @@ function statusBadge(string $s): string
         }
         .pdf-document-nav[hidden] { display: none; }
         .pdf-document-nav-list { display: grid; gap: 6px; margin: 8px 0 12px; }
-        .pdf-document-nav-list button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+        .pdf-document-nav-list button { width: 100%; min-width: 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
         .pdf-document-nav-list button[aria-current="true"] { background: #e2f2f5; border-color: #087286; color: #075665; }
         .pdf-document-nav-controls { display: flex; flex-wrap: wrap; gap: 6px; }
         @media (max-width: 640px) {
+            #pdfPreviewModal { padding: 6px; }
             .pdf-preview-body:has(.pdf-document-nav:not([hidden])) { flex-direction: column; }
             .pdf-document-nav { flex: 0 0 auto; max-height: 34%; border-right: 0; border-bottom: 1px solid var(--border); }
             .pdf-document-nav-list { display: flex; overflow-x: auto; }
