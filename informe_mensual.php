@@ -2949,7 +2949,6 @@ function statusBadge(string $s): string
             </header>
 
             <main class="page">
-                <?php require __DIR__ . '/src/municipal_brand.php'; ?>
 
                 <div class="page-header">
                     <div>

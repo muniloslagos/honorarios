@@ -407,14 +407,13 @@ $observationDate = !empty($lastObservation['observed_at']) ? formatDateEs((strin
             .hero { padding: 18px; }
         }
     </style>
-    <link rel="stylesheet" href="assets/honorario-navigation.css">
+    <style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
 </head>
 <body>
     <div class="layout honorario-layout">
         <?php $honorarioActivePage = 'dashboard.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <main class="content">
-            <?php require __DIR__ . '/src/municipal_brand.php'; ?>
             <header class="topbar">
                 <div>
                     <h1>Dashboard Ejecutivo Honorario</h1>

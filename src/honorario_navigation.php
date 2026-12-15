@@ -10,6 +10,7 @@ $honorarioNavigationItems = [
 ];
 ?>
 <aside class="honorario-sidebar">
+    <img class="honorario-sidebar-logo" src="assets/logo2025.png" alt="Municipalidad de Los Lagos" width="400" height="219">
     <h2>Personal a Honorarios</h2>
     <p>Panel del perfil Honorario</p>
     <nav class="honorario-menu" aria-label="Menú principal de Honorarios">

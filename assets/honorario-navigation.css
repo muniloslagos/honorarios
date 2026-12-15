@@ -2,6 +2,7 @@
 .honorario-layout > :not(.honorario-sidebar) { flex:1; min-width:0; }
 .honorario-sidebar,.honorario-sidebar * { box-sizing:border-box; }
 .honorario-sidebar { flex:0 0 250px; width:250px; position:sticky; top:0; align-self:flex-start; min-height:100vh; max-height:100vh; overflow:auto; padding:24px 18px; background:#fbfdff; border-right:1px solid #dce8f3; color:#16364f; font: .92rem/1.4 "Segoe UI",Tahoma,sans-serif; }
+.honorario-sidebar-logo { display:block; width:160px; max-width:100%; height:auto; margin:0 0 16px; }
 .honorario-sidebar h2 { margin:0 0 12px; font-size:1rem; }
 .honorario-sidebar p { margin:0 0 18px; color:#536d83; font-size:.86rem; }
 .honorario-menu { display:grid; gap:8px; }

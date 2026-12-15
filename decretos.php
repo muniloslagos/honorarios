@@ -77,6 +77,9 @@ $decrees = $list->fetchAll();
         .err{background:#fff0ef;color:#9a1b14;padding:8px;border-radius:8px;margin:10px 0}
         @media(max-width:860px){.shell{display:block}.sidebar{width:100%;min-height:auto;position:relative;border-right:0;border-bottom:1px solid #dce8f3}.content{width:100%}}
     </style>
+    <style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
+    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
+    <script defer src="assets/honorario-pdf-picker.js"></script>
 </head>
 <body>
     <div class="shell honorario-layout">
@@ -85,21 +88,19 @@ $decrees = $list->fetchAll();
         <div class="content">
             <div class="wrap">
                 <div class="top">
-    <link rel="stylesheet" href="assets/honorario-navigation.css">
-    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
-    <script defer src="assets/honorario-pdf-picker.js"></script>
-                        <?php require __DIR__ . '/src/municipal_brand.php'; ?>
 <h1>Decretos</h1>
                     <div>
                         <a class="btn btn-light" href="dashboard.php">Volver al dashboard</a>
-                        <a class="btn" href="convenios.php">Ir a convenios</a>
+                        <a class="btn btn-light" href="convenios.php">Ir a convenios</a>
+                        <a class="btn" href="decretos.php?agregar=1#decree-form">Agregar decreto</a>
                     </div>
                 </div>
 
                 <?php if ($success !== ''): ?><div class="ok"><?php echo htmlspecialchars($success, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
                 <?php if ($error !== ''): ?><div class="err"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
 
-                <section class="card">
+                <?php if (isset($_GET['agregar']) || $error !== ''): ?>
+                <section class="card" id="decree-form">
                     <h2>Agregar decreto</h2>
                     <form method="post" enctype="multipart/form-data">
                         <div class="grid">
@@ -116,9 +117,10 @@ $decrees = $list->fetchAll();
                                 <input type="file" id="decree-pdf" name="decree_pdf" accept="application/pdf" data-pdf-picker>
                             </div>
                         </div>
-                        <p><button class="btn" type="submit">Guardar decreto</button></p>
+                        <p><button class="btn" type="submit">Guardar decreto</button> <a class="btn btn-light" href="decretos.php">Cancelar</a></p>
                     </form>
                 </section>
+                <?php endif; ?>
 
                 <section class="card">
                     <h2>Mis decretos</h2>
