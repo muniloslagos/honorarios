@@ -1769,6 +1769,10 @@ $reportsStmt = $pdo->prepare('SELECT
     (SELECT COUNT(*) FROM monthly_report_activities a WHERE a.report_id = r.id) AS activities_count,
     (SELECT COUNT(*) FROM signature_requests sr WHERE sr.report_id = r.id AND (sr.sent_at IS NOT NULL OR sr.status IN (\'PENDIENTE\', \'FIRMADO\', \'EXPIRADO\'))) AS signature_requests_count,
     (SELECT COUNT(*) FROM monthly_report_files bf WHERE bf.report_id = r.id AND bf.file_type = \'BOLETA\') AS boleta_file_count,
+    EXISTS(SELECT 1 FROM agreements a LEFT JOIN decrees d ON d.id=a.decree_id WHERE a.id=r.agreement_id AND NULLIF(d.pdf_path, \'\') IS NOT NULL)
+    OR EXISTS(SELECT 1 FROM monthly_report_files f WHERE f.report_id=r.id AND f.file_type=\'DECRETO\') AS has_decree_pdf,
+    EXISTS(SELECT 1 FROM agreements a WHERE a.id=r.agreement_id AND NULLIF(a.pdf_path, \'\') IS NOT NULL)
+    OR EXISTS(SELECT 1 FROM monthly_report_files f WHERE f.report_id=r.id AND f.file_type=\'CONVENIO_FIRMADO\') AS has_agreement_pdf,
     (SELECT COUNT(*) FROM monthly_report_files f WHERE f.report_id = r.id AND f.file_type = \'RESPALDO\') AS pdf_count
 FROM monthly_reports r
 WHERE r.honorario_user_id = :uid
@@ -2238,6 +2242,7 @@ function statusBadge(string $s): string
         .pdf-document-nav-list button { width: 100%; min-width: 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
         .pdf-document-nav-list button[aria-current="true"] { background: #e2f2f5; border-color: #087286; color: #075665; }
         .pdf-document-nav-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+        #downloadAllDocuments[hidden] { display: none; }
         @media (max-width: 640px) {
             #pdfPreviewModal { padding: 6px; }
             .pdf-preview-body:has(.pdf-document-nav:not([hidden])) { flex-direction: column; }
@@ -3244,7 +3249,9 @@ function statusBadge(string $s): string
                         <div class="pdf-document-nav-controls">
                             <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentPrevious" aria-label="Documento anterior" title="Documento anterior">←</button>
                             <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentNext" aria-label="Documento siguiente" title="Documento siguiente">→</button>
+                            <button class="btn btn-sm" type="button" id="downloadAllDocuments" hidden>Descargar todo (ZIP)</button>
                         </div>
+                        <small id="downloadAllDocumentsStatus" role="status"></small>
                     </nav>
                     <iframe class="pdf-preview-frame" id="pdfPreviewFrame" title="Vista previa del informe PDF"></iframe>
                 </div>
@@ -3759,20 +3766,23 @@ function statusBadge(string $s): string
                                     <?php if ($paperArchived && $isFinalizedReport && $uploadedReportPdf !== null): ?>
                                         <?php
                                         $signedDocuments = [[
-                                            'title' => $paperCombined ? 'Informe y certificado de pago firmados' : 'Informe firmado',
+                                            'title' => $paperCombined ? 'Informe y certificado' : 'Informe firmado',
                                             'url' => 'informe_mensual.php?action=view_uploaded_pdf&file_id=' . (int) $uploadedReportPdf['id'],
                                         ]];
                                         if (!$paperCombined) {
                                             $signedDocuments[] = ['title' => 'Certificado de pago firmado', 'url' => 'informe_mensual.php?action=view_document_pdf&type=CERTIFICATE&report_id=' . $reportId];
                                         }
-                                        if (isset($paperExtrasByReport[$reportId])) {
-                                            $signedDocuments[] = ['title' => 'Otros documentos firmados', 'url' => 'informe_mensual.php?action=view_uploaded_pdf&file_id=' . (int) $paperExtrasByReport[$reportId]['id']];
-                                        }
                                         foreach (array_reverse($annexesByReport[$reportId] ?? []) as $annex) {
                                             $signedDocuments[] = ['title' => 'Anexo: ' . $annex['original_name'], 'url' => 'informe_mensual.php?action=view_annex_pdf&report_id=' . $reportId . '&file_id=' . (int) $annex['id']];
                                         }
+                                        if (isset($paperExtrasByReport[$reportId])) {
+                                            $signedDocuments[] = ['title' => 'Otros anexos', 'url' => 'informe_mensual.php?action=view_uploaded_pdf&file_id=' . (int) $paperExtrasByReport[$reportId]['id']];
+                                        }
+                                        foreach (['BOLETA' => ['Boleta', $r['boleta_file_count']], 'DECREE' => ['Decreto', $r['has_decree_pdf']], 'AGREEMENT' => ['Convenio', $r['has_agreement_pdf']]] as $type => [$title, $available]) {
+                                            if ($available) $signedDocuments[] = ['title' => $title, 'url' => 'informe_mensual.php?action=view_document_pdf&type=' . $type . '&report_id=' . $reportId];
+                                        }
                                         ?>
-                                        <button class="btn btn-ghost btn-sm" type="button" data-signed-documents="<?php echo htmlspecialchars(json_encode($signedDocuments, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8'); ?>">Ver documentos</button>
+                                        <button class="btn btn-ghost btn-sm" type="button" data-document-report="<?php echo $reportId; ?>" data-signed-documents="<?php echo htmlspecialchars(json_encode($signedDocuments, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8'); ?>">Ver documentos</button>
                                     <?php elseif ($isConvenio && ($isFinalizedReport || $isSignedReportPdf || $isPendingEmployeeSignature)): ?>
                                     <div class="action-box">
                                         <?php if ($isFinalizedReport && $uploadedReportPdf !== null): ?>
@@ -4321,6 +4331,8 @@ function statusBadge(string $s): string
             const pdfTitle = document.getElementById('pdfPreviewTitle');
             const pdfDocumentNav = document.getElementById('pdfDocumentNav');
             const pdfDocumentNavList = document.getElementById('pdfDocumentNavList');
+            const downloadAllDocuments = document.getElementById('downloadAllDocuments');
+            const downloadAllDocumentsStatus = document.getElementById('downloadAllDocumentsStatus');
             const pdfDocumentPrevious = document.getElementById('pdfDocumentPrevious');
             const pdfDocumentNext = document.getElementById('pdfDocumentNext');
             const reviewDocumentButtons = Array.from(document.querySelectorAll('[data-review-document]'));
@@ -4394,6 +4406,8 @@ function statusBadge(string $s): string
                     if (!pdfPreviewModal || !pdfPreviewFrame) return;
                     previewOpener = button;
                     const signed = button.dataset.signedDocuments;
+                    downloadAllDocuments.hidden = !signed;
+                    if (!downloadAllDocuments.disabled) downloadAllDocumentsStatus.textContent = '';
                     const reviewIndex = signed ? 0 : reviewDocumentButtons.indexOf(button);
                     if (reviewIndex >= 0) renderPreviewNav(signed ? JSON.parse(signed) : reviewDocumentButtons.map(source => ({
                         title: source.dataset.reviewDocument, url: source.dataset.previewPdf,
@@ -4410,6 +4424,37 @@ function statusBadge(string $s): string
                     document.body.style.overflow = 'hidden';
                     if (reviewIndex >= 0) pdfDocumentNavList.children[reviewIndex].focus();
             };
+            downloadAllDocuments.addEventListener('click', async () => {
+                if (downloadAllDocuments.hidden || downloadAllDocuments.disabled || !previewOpener?.dataset.signedDocuments) return;
+                const documents = activePreviewDocuments.slice();
+                const reportId = previewOpener.dataset.documentReport;
+                downloadAllDocuments.disabled = true;
+                try {
+                    const {buildDocumentZip} = await import('./assets/document-zip.mjs');
+                    const zip = await buildDocumentZip(documents, async ({url, title}, remaining) => {
+                        downloadAllDocumentsStatus.textContent = 'Descargando: ' + title + '…';
+                        const response = await fetch(url, {cache: 'no-store', credentials: 'same-origin'});
+                        if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) {
+                            throw new Error('No se pudo descargar: ' + title + '.');
+                        }
+                        if (Number(response.headers.get('Content-Length')) > remaining) throw new Error('La descarga supera los 256 MB.');
+                        return response.arrayBuffer();
+                    });
+                    const url = URL.createObjectURL(zip);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'Documentos_informe_' + reportId + '.zip';
+                    document.body.append(link);
+                    link.click();
+                    link.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 30000);
+                    downloadAllDocumentsStatus.textContent = 'Archivo ZIP listo.';
+                } catch (error) {
+                    downloadAllDocumentsStatus.textContent = error.message || 'No se pudo preparar la descarga.';
+                } finally {
+                    downloadAllDocuments.disabled = false;
+                }
+            });
             const billInput = document.getElementById('wizard-boleta-pdf');
             const billPreview = document.getElementById('wizard-boleta-preview');
             if (billInput && billPreview) {
