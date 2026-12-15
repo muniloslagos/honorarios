@@ -3242,8 +3242,8 @@ function statusBadge(string $s): string
                         <strong>Documentos</strong>
                         <div class="pdf-document-nav-list" id="pdfDocumentNavList"></div>
                         <div class="pdf-document-nav-controls">
-                            <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentPrevious">← Anterior</button>
-                            <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentNext">Siguiente →</button>
+                            <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentPrevious" aria-label="Documento anterior" title="Documento anterior">←</button>
+                            <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentNext" aria-label="Documento siguiente" title="Documento siguiente">→</button>
                         </div>
                     </nav>
                     <iframe class="pdf-preview-frame" id="pdfPreviewFrame" title="Vista previa del informe PDF"></iframe>
