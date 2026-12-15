@@ -1778,19 +1778,24 @@ $reports = $reportsStmt->fetchAll();
 
 $pdfFilesByReport = [];
 $paperExtrasByReport = [];
+$annexesByReport = [];
 if (count($reports) > 0) {
     $pdfFileStmt = $pdo->prepare('SELECT f.id, f.report_id, f.original_name, f.size_bytes, f.file_type, f.stored_path,
                                          EXISTS(SELECT 1 FROM signature_requests sr WHERE sr.report_file_id = f.id AND sr.status = \'FIRMADO\') AS is_signed,
                                          EXISTS(SELECT 1 FROM signature_requests sr WHERE sr.report_file_id = f.id AND sr.status = \'PENDIENTE\') AS is_pending_signature
                                   FROM monthly_report_files f
                                   INNER JOIN monthly_reports r ON r.id = f.report_id
-                                  WHERE r.honorario_user_id = :uid AND (f.file_type = \'RESPALDO\' OR (f.file_type = \'OTRO\' AND f.stored_path LIKE \'uploads/paper_archive_extras/%\'))
+                                  WHERE r.honorario_user_id = :uid AND (f.file_type = \'RESPALDO\' OR (f.file_type = \'OTRO\' AND (f.stored_path LIKE \'uploads/paper_archive_extras/%\' OR f.stored_path LIKE \'uploads/anexos/%\')))
                                   ORDER BY f.id DESC');
     $pdfFileStmt->execute(['uid' => $dbUser['id']]);
     foreach ($pdfFileStmt->fetchAll() as $pdfFileRow) {
         $reportKey = (int) $pdfFileRow['report_id'];
         if ($pdfFileRow['file_type'] === 'OTRO') {
-            $paperExtrasByReport[$reportKey] = $pdfFileRow;
+            if (str_starts_with($pdfFileRow['stored_path'], 'uploads/anexos/')) {
+                $annexesByReport[$reportKey][] = $pdfFileRow;
+            } else {
+                $paperExtrasByReport[$reportKey] ??= $pdfFileRow;
+            }
             continue;
         }
         if (!isset($pdfFilesByReport[$reportKey])) {
@@ -3763,8 +3768,11 @@ function statusBadge(string $s): string
                                         if (isset($paperExtrasByReport[$reportId])) {
                                             $signedDocuments[] = ['title' => 'Otros documentos firmados', 'url' => 'informe_mensual.php?action=view_uploaded_pdf&file_id=' . (int) $paperExtrasByReport[$reportId]['id']];
                                         }
+                                        foreach (array_reverse($annexesByReport[$reportId] ?? []) as $annex) {
+                                            $signedDocuments[] = ['title' => 'Anexo: ' . $annex['original_name'], 'url' => 'informe_mensual.php?action=view_annex_pdf&report_id=' . $reportId . '&file_id=' . (int) $annex['id']];
+                                        }
                                         ?>
-                                        <button class="btn btn-ghost btn-sm" type="button" data-signed-documents="<?php echo htmlspecialchars(json_encode($signedDocuments, JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8'); ?>">Ver documentos firmados</button>
+                                        <button class="btn btn-ghost btn-sm" type="button" data-signed-documents="<?php echo htmlspecialchars(json_encode($signedDocuments, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE), ENT_QUOTES, 'UTF-8'); ?>">Ver documentos</button>
                                     <?php elseif ($isConvenio && ($isFinalizedReport || $isSignedReportPdf || $isPendingEmployeeSignature)): ?>
                                     <div class="action-box">
                                         <?php if ($isFinalizedReport && $uploadedReportPdf !== null): ?>
