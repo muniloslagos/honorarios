@@ -70,30 +70,54 @@ try {
 <!doctype html>
 <html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mi perfil | Honorarios</title>
-<style>body{font:16px system-ui;background:#f3f7fb;color:#17324a;margin:0}main{max-width:680px;margin:24px auto;background:#fff;padding:24px;border:1px solid #dce8f3;border-radius:14px}label{display:block;margin:10px 0 5px}button,select,input{font:inherit;padding:8px;max-width:100%;box-sizing:border-box;border:1px solid #b8cddd;border-radius:8px}input,select{width:100%}button{margin-top:16px;background:#0b7285;color:#fff;cursor:pointer}fieldset{border:0;padding:0;margin:18px 0;min-width:0}legend{font-weight:700}</style>
+<style>
+body{font:16px/1.5 system-ui,sans-serif;background:#f3f7fb;color:#17324a;margin:0}
+.honorario-layout > .profile{box-sizing:border-box;max-width:900px;margin:0 auto;padding:clamp(16px,4vw,40px)}
+.profile h1{margin:0;font-size:2rem}.profile p{margin:.35rem 0 0;color:#49647a}
+.profile form{margin-top:20px;background:#fff;border:1px solid #dce8f3;border-radius:16px;padding:clamp(16px,3vw,28px);box-shadow:0 8px 24px #17324a0c}
+.profile fieldset{border:0;padding:0;margin:0 0 24px;min-width:0}.profile legend{font-weight:750;margin-bottom:12px;padding:0}
+.profile .identity{margin:0 0 16px;padding:10px 14px;background:#f0f6fa;border-radius:8px}
+.profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}.profile-wide{grid-column:1/-1}
+.profile label{display:block;margin-bottom:5px;font-size:.9rem;font-weight:650}
+.profile input,.profile select,.profile button{font:inherit;box-sizing:border-box;border:1px solid #b8cddd;border-radius:8px;padding:9px 12px}
+.profile input,.profile select{width:100%;min-width:0;background:#fff;color:inherit}
+.profile :is(input,select,button):focus-visible{outline:2px solid #0b7285;outline-offset:2px}
+.profile .actions{display:flex;justify-content:flex-end;border-top:1px solid #dce8f3;padding-top:16px}
+.profile button{background:#086779;color:#fff;border-color:#086779;font-weight:700;cursor:pointer}.profile button:hover{background:#075565}
+.profile [role="alert"],.profile [role="status"]{margin-top:14px;padding:10px 14px;border-radius:8px}
+.profile [role="alert"]{background:#fff0ef;color:#8c2420}.profile [role="status"]{background:#eaf8ef;color:#17613b}
+@media(max-width:600px){.profile-grid{grid-template-columns:minmax(0,1fr)}.profile .actions button{width:100%}}
+</style>
 <style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
 <div class="honorario-layout">
 <?php $honorarioActivePage = 'perfil_direccion.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
-<main>
-<a href="dashboard.php">Volver</a>
+<main class="profile">
 <h1>Mi perfil</h1>
+<p>Actualiza tus datos de contacto y la dirección a la que perteneces.</p>
 <?php if ($error !== ''): ?><p role="alert"><?=htmlspecialchars($error)?></p><?php elseif (isset($_GET['saved'])): ?><p role="status">Perfil guardado.</p><?php endif; ?>
 <form method="post">
 <input type="hidden" name="csrf" value="<?=htmlspecialchars($_SESSION['direction_csrf'])?>">
 <fieldset>
 <legend>Datos personales</legend>
-<p>RUN: <?=htmlspecialchars($user['run'])?>. El RUN identifica tu cuenta y no se puede cambiar aquí.</p>
+<p class="identity"><strong>RUN:</strong> <?=htmlspecialchars($user['run'])?> · Identificador de tu cuenta, no editable.</p>
+<div class="profile-grid">
 <?php foreach ($fields as $key => [$label, $limit, $autocomplete]): ?>
+<div<?=$key === 'profession_experience' ? ' class="profile-wide"' : ''?>>
 <label for="<?=$key?>"><?=htmlspecialchars($label)?></label>
 <input id="<?=$key?>" name="<?=$key?>" type="<?=in_array($key, ['email', 'phone'], true) ? $autocomplete : 'text'?>" maxlength="<?=$limit?>" value="<?=htmlspecialchars((string) $profile[$key])?>" autocomplete="<?=$autocomplete ?: 'off'?>" <?=$key === 'first_names' ? 'required' : ''?>>
+</div>
 <?php endforeach; ?>
+</div>
 </fieldset>
+<fieldset>
+<legend>Dirección de pertenencia</legend>
 <?php if ($directions): ?>
 <label for="direction_id">Mi dirección</label>
 <select id="direction_id" name="direction_id"><option value="">Mantener mi dirección actual</option>
 <?php foreach ($directions as $d): ?><option value="<?=(int)$d['id']?>" <?=(int)$d['id'] === $selectedDirection ? 'selected' : ''?>><?=htmlspecialchars($d['name'])?></option><?php endforeach; ?>
 </select>
 <?php else: ?><p>No hay direcciones disponibles para seleccionar. Puedes guardar tus datos personales sin cambiar tu dirección.</p><?php endif; ?>
-<button type="submit">Guardar perfil</button>
+</fieldset>
+<div class="actions"><button type="submit">Guardar perfil</button></div>
 </form>
 </main></div></html>
