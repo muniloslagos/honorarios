@@ -2914,9 +2914,6 @@ function statusBadge(string $s): string
                 min-height: auto;
                 position: relative;
                 border-right: 0;
-    <link rel="stylesheet" href="assets/honorario-navigation.css">
-    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
-    <script defer src="assets/honorario-pdf-picker.js"></script>
                 border-bottom: 1px solid var(--border);
             }
             .field-group, .field-group-3, .field-group-4 { grid-template-columns: 1fr 1fr; }
@@ -2928,6 +2925,9 @@ function statusBadge(string $s): string
             .topbar-nav .btn-ghost { display: none; }
         }
     </style>
+    <style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
+    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
+    <script defer src="assets/honorario-pdf-picker.js"></script>
 </head>
 <body>
     <div class="shell honorario-layout">

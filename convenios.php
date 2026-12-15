@@ -846,9 +846,6 @@ if (count($agreements) > 0) {
                 width: 100%;
                 min-height: auto;
                 position: relative;
-    <link rel="stylesheet" href="assets/honorario-navigation.css">
-    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
-    <script defer src="assets/honorario-pdf-picker.js"></script>
                 border-right: 0;
                 border-bottom: 1px solid var(--c-border);
             }
@@ -858,6 +855,9 @@ if (count($agreements) > 0) {
             .card-head h2 { font-size: 1.08rem; }
         }
     </style>
+    <style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
+    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
+    <script defer src="assets/honorario-pdf-picker.js"></script>
 </head>
 <body>
     <div class="shell honorario-layout">
