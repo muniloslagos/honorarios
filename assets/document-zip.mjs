@@ -23,7 +23,7 @@ export async function buildDocumentZip(documents, readDocument) {
     let offset = 0, directorySize = 0;
     if (!documents.length || documents.length > 500) throw new Error('Cantidad de documentos fuera de límite.');
     for (const [index, document] of documents.entries()) {
-        const safeTitle = document.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().replace(/\.pdf$/i, '');
+        const safeTitle = (document.filename || document.title).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().replace(/\.pdf$/i, '');
         const name = encoder.encode(String(index + 1).padStart(2, '0') + ' - ' + safeTitle.slice(0, 120) + '.pdf');
         const pdf = new Uint8Array(await readDocument(document, limit - offset));
         if (offset + pdf.length + 30 + name.length > limit) throw new Error('La descarga supera los 256 MB.');

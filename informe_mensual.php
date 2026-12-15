@@ -3777,8 +3777,8 @@ function statusBadge(string $s): string
                                         if (!$paperCombined) {
                                             $signedDocuments[] = ['title' => 'Certificado de pago firmado', 'url' => 'informe_mensual.php?action=view_document_pdf&type=CERTIFICATE&report_id=' . $reportId];
                                         }
-                                        foreach (array_reverse($annexesByReport[$reportId] ?? []) as $annex) {
-                                            $signedDocuments[] = ['title' => 'Anexo: ' . $annex['original_name'], 'url' => 'informe_mensual.php?action=view_annex_pdf&report_id=' . $reportId . '&file_id=' . (int) $annex['id']];
+                                        foreach (array_reverse($annexesByReport[$reportId] ?? []) as $index => $annex) {
+                                            $signedDocuments[] = ['title' => 'Anexo ' . ($index + 1), 'filename' => 'Anexo: ' . $annex['original_name'], 'url' => 'informe_mensual.php?action=view_annex_pdf&report_id=' . $reportId . '&file_id=' . (int) $annex['id']];
                                         }
                                         if (isset($paperExtrasByReport[$reportId])) {
                                             $signedDocuments[] = ['title' => 'Otros anexos', 'url' => 'informe_mensual.php?action=view_uploaded_pdf&file_id=' . (int) $paperExtrasByReport[$reportId]['id']];
