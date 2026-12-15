@@ -16,3 +16,9 @@
     .honorario-sidebar { position:static; width:100%; min-height:0; max-height:none; border-right:0; border-bottom:1px solid #dce8f3; }
     .honorario-menu { grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); }
 }
+.honorario-topbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px clamp(14px,2vw,26px); background:#fff; border-bottom:1px solid #dce8f3; font:600 .92rem/1.4 "Segoe UI",Tahoma,sans-serif; }
+.honorario-topbar a { color:#086374; text-decoration:none; }
+.honorario-topbar-brand { display:inline-flex; align-items:center; gap:8px; font-weight:750; }
+.honorario-topbar-logout { padding:6px 12px; border:1px solid #dce8f3; border-radius:8px; }
+.honorario-topbar-logout:hover { background:#eef7fa; }
+.honorario-topbar a:focus-visible { outline:2px solid #086374; outline-offset:2px; }

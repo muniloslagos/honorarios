@@ -82,16 +82,15 @@ $decrees = $list->fetchAll();
     <script defer src="assets/honorario-pdf-picker.js"></script>
 </head>
 <body>
+    <?php require __DIR__ . '/src/honorario_topbar.php'; ?>
     <div class="shell honorario-layout">
         <?php $honorarioActivePage = 'decretos.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <div class="content">
             <div class="wrap">
                 <div class="top">
-<h1>Decretos</h1>
+                    <h1>Decretos</h1>
                     <div>
-                        <a class="btn btn-light" href="dashboard.php">Volver al dashboard</a>
-                        <a class="btn btn-light" href="convenios.php">Ir a convenios</a>
                         <a class="btn" href="decretos.php?agregar=1#decree-form">Agregar decreto</a>
                     </div>
                 </div>

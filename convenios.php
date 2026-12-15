@@ -860,24 +860,17 @@ if (count($agreements) > 0) {
     <script defer src="assets/honorario-pdf-picker.js"></script>
 </head>
 <body>
+    <?php require __DIR__ . '/src/honorario_topbar.php'; ?>
     <div class="shell honorario-layout">
         <?php $honorarioActivePage = 'convenios.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <div class="content-shell">
-            <header class="topbar">
-                <div class="topbar-inner">
-                    <a class="brand" href="dashboard.php">Honorarios • Convenios</a>
-                    <nav class="actions">
-                        <a class="btn btn-soft" href="dashboard.php">Volver dashboard</a>
-                        <button class="btn btn-primary" type="button" id="openAgreementForm">Agregar Convenio</button>
-                    </nav>
-                </div>
-            </header>
 
             <main class="page">
                 <div class="page-header">
                     <h1 class="page-title">Convenios</h1>
                     <p class="page-subtitle">Registra tus convenios, funciones y documentos de respaldo en una sola vista clara para seguimiento mensual.</p>
+                    <button class="btn btn-primary" type="button" id="openAgreementForm">Agregar Convenio</button>
                 </div>
 
             <?php if ($success !== ''): ?><div class="alert alert-ok"><?php echo htmlspecialchars($success, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>

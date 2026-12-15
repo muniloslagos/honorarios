@@ -410,6 +410,7 @@ $observationDate = !empty($lastObservation['observed_at']) ? formatDateEs((strin
     <style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
 </head>
 <body>
+    <?php require __DIR__ . '/src/honorario_topbar.php'; ?>
     <div class="layout honorario-layout">
         <?php $honorarioActivePage = 'dashboard.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
@@ -419,7 +420,6 @@ $observationDate = !empty($lastObservation['observed_at']) ? formatDateEs((strin
                     <h1>Dashboard Ejecutivo Honorario</h1>
                     <p>RUN <?php echo $run; ?> | Ultimo acceso: <?php echo htmlspecialchars($loggedAtLabel, ENT_QUOTES, 'UTF-8'); ?></p>
                 </div>
-                <a class="btn btn-ghost" href="logout.php">Cerrar sesion</a>
             </header>
 
             <section class="hero">

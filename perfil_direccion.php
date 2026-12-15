@@ -89,6 +89,7 @@ body{font:16px/1.5 system-ui,sans-serif;background:#f3f7fb;color:#17324a;margin:
 @media(max-width:600px){.profile-grid{grid-template-columns:minmax(0,1fr)}.profile .actions button{width:100%}}
 </style>
 <style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
+<?php require __DIR__ . '/src/honorario_topbar.php'; ?>
 <div class="honorario-layout">
 <?php $honorarioActivePage = 'perfil_direccion.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 <main class="profile">

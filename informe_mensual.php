@@ -2933,23 +2933,11 @@ function statusBadge(string $s): string
     <script defer src="assets/honorario-pdf-picker.js"></script>
 </head>
 <body>
+    <?php require __DIR__ . '/src/honorario_topbar.php'; ?>
     <div class="shell honorario-layout">
         <?php $honorarioActivePage = 'informe_mensual.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <div class="content-shell">
-            <header class="topbar">
-                <a class="topbar-brand" href="dashboard.php">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>
-                    </svg>
-                    Honorarios
-                </a>
-                <nav class="topbar-nav">
-                    <a class="btn btn-ghost btn-sm" href="dashboard.php">Dashboard</a>
-                    <a class="btn btn-ghost btn-sm" href="convenios.php">Convenios</a>
-                    <a class="btn btn-ghost btn-sm" href="decretos.php">Decretos</a>
-                </nav>
-            </header>
 
             <main class="page">
 
