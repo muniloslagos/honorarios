@@ -15,7 +15,21 @@ function currentUser(): ?array
         return null;
     }
 
-    return $_SESSION['auth'];
+    $user = $_SESSION['auth'];
+    if (($user['role'] ?? '') === ROLE_HONORARIO && !isClaveUnicaSession($user)) {
+        require_once __DIR__ . '/honorario_accounts.php';
+        try {
+            $account = honorarioAccountFind((string)$user['run']);
+            if ($account && ((int)$account['is_active'] !== 1 || !$account['password_hash']
+                || !hash_equals(hash('sha256', $account['password_hash']), (string)($user['user_info']['password_version'] ?? '')))) {
+                unset($_SESSION['auth']);
+                return null;
+            }
+        } catch (PDOException $e) {
+            if ((int)($e->errorInfo[1] ?? 0) !== 1146 || isset($user['user_info']['password_version'])) return null;
+        }
+    }
+    return $user;
 }
 
 function requireLogin(): array
@@ -103,6 +117,23 @@ function authenticateLocalUser(string $username, string $password): ?array
 {
     $normalizedUsername = strtolower(trim($username));
     $normalizedPassword = (string) $password;
+    require_once __DIR__ . '/honorario_accounts.php';
+    $accountRun = honorarioAccountRun($normalizedUsername);
+    if ($accountRun !== '') {
+        try {
+            $account = honorarioAccountFind($accountRun);
+            if ($account) {
+                if ((int)$account['is_active'] !== 1 || !$account['password_hash'] || !password_verify($normalizedPassword, $account['password_hash'])) return null;
+                return ['role' => ROLE_HONORARIO, 'user_info' => [
+                    'run' => $account['run'], 'name' => $account['full_name'],
+                    'profesion' => (string)$account['profession_experience'], 'local' => true,
+                    'password_version' => hash('sha256', $account['password_hash']),
+                ]];
+            }
+        } catch (PDOException $e) {
+            if ((int)($e->errorInfo[1] ?? 0) !== 1146) return null;
+        }
+    }
 
     foreach (getLocalAuthProfiles() as $role => $profile) {
         $profileUsername = strtolower(trim((string) ($profile['username'] ?? '')));
@@ -123,6 +154,14 @@ function authenticateLocalUser(string $username, string $password): ?array
                 }
             } catch (Throwable $e) {
                 // Permite el primer acceso local antes de inicializar la base de datos.
+            }
+
+            if ($role === ROLE_HONORARIO || $resolvedRole === ROLE_HONORARIO) {
+                try {
+                    if (honorarioAccountFind((string)$profile['run'])) return null;
+                } catch (PDOException $e) {
+                    if ((int)($e->errorInfo[1] ?? 0) !== 1146) return null;
+                }
             }
 
             return [

@@ -99,6 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
                 <button class="submit" type="submit">Ingresar</button>
             </form>
+            <p><a href="cuenta_honorarios.php">¿Olvidaste tu contraseña de Honorarios?</a></p>
             <p class="divider">O ingresa con</p>
             <a class="btn-cu btn-m rounded-none" href="login.php?mode=claveunica" aria-label="Continuar con ClaveÚnica">
                 <span class="cl-claveunica" aria-hidden="true"></span>

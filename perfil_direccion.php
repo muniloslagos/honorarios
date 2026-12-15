@@ -120,4 +120,5 @@ body{font:16px/1.5 system-ui,sans-serif;background:#f3f7fb;color:#17324a;margin:
 </fieldset>
 <div class="actions"><button type="submit">Guardar perfil</button></div>
 </form>
+<p><a href="cuenta_honorarios.php?modo=cambiar">Cambiar contraseña</a></p>
 </main></div></html>
