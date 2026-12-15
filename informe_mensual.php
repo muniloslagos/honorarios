@@ -2428,21 +2428,30 @@ function statusBadge(string $s): string
             color: var(--text-muted);
             text-decoration: none;
         }
-        .report-wizard-step.is-active {
-            border-color: #8fc4d3;
-            background: var(--primary-light);
-            color: var(--primary-hover);
-            box-shadow: inset 0 0 0 1px rgba(8, 99, 116, .08);
-        }
         .report-wizard-step.is-complete {
             border-color: #b9dec9;
             background: #f0fdf4;
             color: #166534;
         }
         .report-wizard-step.is-active {
-            border-color: #8fc4d3;
-            background: var(--primary-light);
-            color: var(--primary-hover);
+            border-color: #086374;
+            background: #086374;
+            color: #fff;
+            box-shadow: 0 4px 12px rgba(8, 99, 116, .2);
+        }
+        .report-wizard-step.is-active .report-wizard-label small { color: #e3f4f7; }
+        .report-wizard-step:focus-visible { outline: 2px solid #086374; outline-offset: 3px; }
+        .wizard-summary.wizard-summary-context {
+            gap: 0;
+            padding: 4px 6px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: #f8fafc;
+        }
+        .wizard-summary-context .wizard-summary-item {
+            padding: 8px 10px;
+            border: 0;
+            background: transparent;
         }
         .report-wizard-number {
             display: grid;
@@ -2456,13 +2465,13 @@ function statusBadge(string $s): string
             font-size: .78rem;
             font-weight: 800;
         }
-        .is-active .report-wizard-number {
-            background: var(--primary);
-            color: #fff;
-        }
         .is-complete .report-wizard-number {
             background: #15803d;
             color: #fff;
+        }
+        .report-wizard-step.is-active .report-wizard-number {
+            background: #fff;
+            color: #086374;
         }
         .report-wizard-label strong,
         .report-wizard-label small { display: block; }
@@ -3315,7 +3324,8 @@ function statusBadge(string $s): string
                 <a class="btn btn-ghost btn-sm" href="dashboard.php" title="Volver a la portada">Cerrar</a>
             </div>
             <div class="card-body">
-                <div class="report-wizard-progress" aria-label="Progreso del informe">
+                <div class="wizard-section-title">Progreso del informe · Paso <?php echo (int) $wizardStep; ?> de 4</div>
+                <div class="report-wizard-progress" role="group" aria-label="Etapas del informe">
                     <div class="report-wizard-step is-complete<?php echo $wizardStep === 1 ? ' is-active' : ''; ?>">
                         <span class="report-wizard-number">✓</span>
                         <span class="report-wizard-label"><strong>Datos del informe</strong><small>Guardados</small></span>
@@ -3335,7 +3345,7 @@ function statusBadge(string $s): string
                 </div>
 
                 <?php if ($wizardStep === 2): ?>
-                <div class="wizard-summary">
+                <div class="wizard-summary wizard-summary-context">
                     <div class="wizard-summary-item"><span>Periodo</span><strong><?php echo htmlspecialchars(($monthNames[(int) $selectedReport['report_month']] ?? '') . ' de ' . (string) $selectedReport['report_year'], ENT_QUOTES, 'UTF-8'); ?></strong></div>
                     <div class="wizard-summary-item"><span>Dirección</span><strong><?php echo htmlspecialchars((string) $selectedReport['supervision_unit'], ENT_QUOTES, 'UTF-8'); ?></strong></div>
                     <div class="wizard-summary-item"><span><?php echo $selectedIsConvenio ? 'Convenio' : 'Modalidad'; ?></span><strong><?php echo htmlspecialchars($selectedAgreementNumber, ENT_QUOTES, 'UTF-8'); ?></strong></div>
