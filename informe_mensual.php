@@ -2241,7 +2241,9 @@ function statusBadge(string $s): string
         .pdf-document-nav-list { display: grid; gap: 6px; margin: 8px 0 12px; }
         .pdf-document-nav-list button { width: 100%; min-width: 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
         .pdf-document-nav-list button[aria-current="true"] { background: #e2f2f5; border-color: #087286; color: #075665; }
-        .pdf-document-nav-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+        .pdf-document-nav-controls { display: flex; justify-content: center; gap: 6px; }
+        .pdf-document-downloads { display: grid; gap: 6px; margin-top: 16px; }
+        .pdf-document-downloads:has(#downloadAllDocuments[hidden]) { display: none; }
         #downloadAllDocuments[hidden], #downloadAllDocumentsPdf[hidden] { display: none; }
         @media (max-width: 640px) {
             #pdfPreviewModal { padding: 6px; }
@@ -3249,10 +3251,12 @@ function statusBadge(string $s): string
                         <div class="pdf-document-nav-controls">
                             <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentPrevious" aria-label="Documento anterior" title="Documento anterior">←</button>
                             <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentNext" aria-label="Documento siguiente" title="Documento siguiente">→</button>
+                        </div>
+                        <div class="pdf-document-downloads">
                             <button class="btn btn-sm" type="button" id="downloadAllDocuments" hidden>Descargar todo (ZIP)</button>
                             <button class="btn btn-ghost btn-sm" type="button" id="downloadAllDocumentsPdf" title="PDF unificado para consulta; usa el ZIP para verificar firmas digitales" hidden>Descargar todo (PDF)</button>
+                            <small id="downloadAllDocumentsStatus" role="status"></small>
                         </div>
-                        <small id="downloadAllDocumentsStatus" role="status"></small>
                     </nav>
                     <iframe class="pdf-preview-frame" id="pdfPreviewFrame" title="Vista previa del informe PDF"></iframe>
                 </div>
