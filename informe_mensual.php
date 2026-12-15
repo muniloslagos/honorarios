@@ -4312,7 +4312,6 @@ function statusBadge(string $s): string
             const pdfPreviewFrame = document.getElementById('pdfPreviewFrame');
             const closePdfPreviewModalButton = document.getElementById('closePdfPreviewModal');
             const pdfPreviewFooter = document.getElementById('pdfPreviewFooter');
-            let billPreviewUrl = '';
             const previewSignForm = document.getElementById('previewSignForm');
             const previewSignReportId = document.getElementById('previewSignReportId');
             const pdfTitle = document.getElementById('pdfPreviewTitle');
@@ -4324,6 +4323,7 @@ function statusBadge(string $s): string
             let reviewDocumentIndex = -1;
             let previewOpener = null;
             let draftPreviewUrl = '';
+            let billPreviewUrl = '';
             let printPackageUrl = '';
             const printPackageDownload = document.getElementById('downloadPrintPackage');
 
@@ -4346,7 +4346,6 @@ function statusBadge(string $s): string
                 item.type = 'button';
                 item.className = 'btn btn-ghost btn-sm';
                 item.textContent = source.dataset.reviewDocument;
-                if (billPreviewUrl) { URL.revokeObjectURL(billPreviewUrl); billPreviewUrl = ''; }
                 item.addEventListener('click', () => selectReviewDocument(index));
                 pdfDocumentNavList.append(item);
             });
@@ -4358,6 +4357,7 @@ function statusBadge(string $s): string
                 pdfPreviewModal.style.display = 'none';
                 pdfPreviewModal.setAttribute('aria-hidden', 'true');
                 if (pdfPreviewFrame) pdfPreviewFrame.removeAttribute('src');
+                if (billPreviewUrl) { URL.revokeObjectURL(billPreviewUrl); billPreviewUrl = ''; }
                 if (draftPreviewUrl) {
                     URL.revokeObjectURL(draftPreviewUrl);
                     draftPreviewUrl = '';
@@ -4386,13 +4386,27 @@ function statusBadge(string $s): string
                     previewOpener = button;
                     const reviewIndex = reviewDocumentButtons.indexOf(button);
                     pdfDocumentNav.hidden = reviewIndex < 0;
+                    if (reviewIndex >= 0) selectReviewDocument(reviewIndex);
+                    else pdfPreviewFrame.src = button.dataset.previewPdf || '';
+                    const signReportId = button.dataset.previewSignReport || '';
+                    if (previewSignReportId) previewSignReportId.value = signReportId;
+                    if (previewSignForm) previewSignForm.dataset.missingBoleta = button.dataset.missingBoleta || '';
+                    if (pdfPreviewFooter) pdfPreviewFooter.classList.toggle('is-visible', signReportId !== '');
+                    pdfPreviewModal.style.display = 'flex';
+                    pdfPreviewModal.setAttribute('aria-hidden', 'false');
+                    document.body.style.overflow = 'hidden';
+                    if (reviewIndex >= 0) pdfDocumentNavList.children[reviewIndex].focus();
+            };
             const billInput = document.getElementById('wizard-boleta-pdf');
             const billPreview = document.getElementById('wizard-boleta-preview');
             if (billInput && billPreview) {
                 const savedUrl = billPreview.dataset.savedUrl;
-                billInput.addEventListener('change', () => {
-                    billPreview.hidden = !savedUrl && !billInput.files.length;
-                });
+                const syncBillPreview = () => {
+                    const file = billInput.files[0];
+                    billPreview.hidden = file ? !/\.pdf$/i.test(file.name) : !savedUrl;
+                };
+                billInput.addEventListener('change', syncBillPreview);
+                syncBillPreview();
                 billPreview.addEventListener('click', () => {
                     const file = billInput.files[0];
                     if (file && !/\.pdf$/i.test(file.name)) return;
@@ -4407,17 +4421,6 @@ function statusBadge(string $s): string
                     closePdfPreviewModalButton?.focus();
                 });
             }
-                    if (reviewIndex >= 0) selectReviewDocument(reviewIndex);
-                    else pdfPreviewFrame.src = button.dataset.previewPdf || '';
-                    const signReportId = button.dataset.previewSignReport || '';
-                    if (previewSignReportId) previewSignReportId.value = signReportId;
-                    if (previewSignForm) previewSignForm.dataset.missingBoleta = button.dataset.missingBoleta || '';
-                    if (pdfPreviewFooter) pdfPreviewFooter.classList.toggle('is-visible', signReportId !== '');
-                    pdfPreviewModal.style.display = 'flex';
-                    pdfPreviewModal.setAttribute('aria-hidden', 'false');
-                    document.body.style.overflow = 'hidden';
-                    if (reviewIndex >= 0) pdfDocumentNavList.children[reviewIndex].focus();
-            };
             document.addEventListener('click', function (event) {
                 const button = event.target.closest('[data-preview-pdf]');
                 if (button) openPdfPreview(button);
