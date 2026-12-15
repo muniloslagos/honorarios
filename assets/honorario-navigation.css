@@ -1,0 +1,17 @@
+.honorario-layout { display:flex; align-items:flex-start; min-height:100vh; }
+.honorario-layout > :not(.honorario-sidebar) { flex:1; min-width:0; }
+.honorario-sidebar,.honorario-sidebar * { box-sizing:border-box; }
+.honorario-sidebar { flex:0 0 250px; width:250px; position:sticky; top:0; align-self:flex-start; min-height:100vh; max-height:100vh; overflow:auto; padding:24px 18px; background:#fbfdff; border-right:1px solid #dce8f3; color:#16364f; font: .92rem/1.4 "Segoe UI",Tahoma,sans-serif; }
+.honorario-sidebar h2 { margin:0 0 12px; font-size:1rem; }
+.honorario-sidebar p { margin:0 0 18px; color:#536d83; font-size:.86rem; }
+.honorario-menu { display:grid; gap:8px; }
+.honorario-menu-link { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 11px; min-height:41px; text-decoration:none; font-weight:650; color:inherit; background:#fff; border:1px solid #dce8f3; border-radius:11px; }
+.honorario-menu-link:hover:not([aria-disabled]) { background:#f1f8fc; }
+.honorario-menu-link[aria-current="page"] { background:#eaf7fa; border-color:#bde3ec; color:#0a5969; }
+.honorario-menu-link:focus-visible { outline:2px solid #0b7285; outline-offset:2px; }
+.honorario-menu-tag { font-size:.73rem; color:#536d83; border:1px solid #dce8f3; border-radius:999px; padding:2px 6px; white-space:nowrap; }
+@media(max-width:860px) {
+    .honorario-layout { display:block; }
+    .honorario-sidebar { position:static; width:100%; min-height:0; max-height:none; border-right:0; border-bottom:1px solid #dce8f3; }
+    .honorario-menu { grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); }
+}

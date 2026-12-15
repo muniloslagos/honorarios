@@ -846,6 +846,9 @@ if (count($agreements) > 0) {
                 width: 100%;
                 min-height: auto;
                 position: relative;
+    <link rel="stylesheet" href="assets/honorario-navigation.css">
+    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
+    <script defer src="assets/honorario-pdf-picker.js"></script>
                 border-right: 0;
                 border-bottom: 1px solid var(--c-border);
             }
@@ -857,19 +860,8 @@ if (count($agreements) > 0) {
     </style>
 </head>
 <body>
-    <div class="shell">
-        <aside class="sidebar">
-            <h2 class="sidebar-brand">Personal a Honorarios</h2>
-            <p class="sidebar-subtitle">Panel del perfil Honorario</p>
-            <nav class="sidebar-menu" aria-label="Menu principal">
-                <a class="sidebar-link" href="dashboard.php">Inicio <span class="sidebar-tag">Home</span></a>
-                <a class="sidebar-link" href="decretos.php">Mis decretos <span class="sidebar-tag">Activo</span></a>
-                <a class="sidebar-link active" href="convenios.php">Mis convenios <span class="sidebar-tag">Activo</span></a>
-                <a class="sidebar-link" href="informe_mensual.php">Informe mensual <span class="sidebar-tag">Prioridad</span></a>
-                <a class="sidebar-link" href="#">Carga PDF firmado <span class="sidebar-tag">Prox.</span></a>
-                <a class="sidebar-link" href="#">Historial <span class="sidebar-tag">Prox.</span></a>
-            </nav>
-        </aside>
+    <div class="shell honorario-layout">
+        <?php $honorarioActivePage = 'convenios.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <div class="content-shell">
             <header class="topbar">
@@ -1036,7 +1028,7 @@ if (count($agreements) > 0) {
                         </div>
                         <div class="field">
                             <label for="agreementPdf">Convenio PDF firmado</label>
-                            <input type="file" id="agreementPdf" name="agreement_pdf" accept="application/pdf" required>
+                            <input type="file" id="agreementPdf" name="agreement_pdf" accept="application/pdf" data-pdf-picker required>
                         </div>
                     </div>
 
@@ -1073,8 +1065,8 @@ if (count($agreements) > 0) {
                     </div>
 
                     <div class="field" style="margin-top:10px;">
-                        <label>PDF decreto</label>
-                        <input type="file" name="decree_pdf_inline" accept="application/pdf">
+                        <label for="inline-decree-pdf">PDF decreto</label>
+                        <input type="file" id="inline-decree-pdf" name="decree_pdf_inline" accept="application/pdf" data-pdf-picker>
                     </div>
 
                     <div class="modal-actions">

@@ -1,0 +1,9 @@
+.pdf-picker{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:9px;border:1px dashed #a8c8d8;border-radius:11px;background:#f4f9fc;color:#17384f}
+.pdf-picker:focus-within{border-color:#0b7285;box-shadow:0 0 0 2px #0b728526}
+.pdf-picker-choice{position:relative;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:7px 10px;background:#0b6678;color:#fff;border-radius:8px;font-weight:700;font-size:.85rem}
+.pdf-picker-choice:hover{background:#075362}
+.pdf-picker .pdf-picker-input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.pdf-picker-name{flex:1 1 110px;min-width:0;overflow-wrap:anywhere;font-size:.85rem}
+.pdf-picker .pdf-picker-remove{padding:6px 9px;background:#fff;color:#174860;border:1px solid #b8cfdd;border-radius:8px;font:inherit;font-size:.82rem;cursor:pointer}
+.pdf-picker-remove[hidden]{display:none}
+#wizard-boleta-preview[hidden]{display:none}

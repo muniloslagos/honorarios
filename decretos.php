@@ -79,23 +79,15 @@ $decrees = $list->fetchAll();
     </style>
 </head>
 <body>
-    <div class="shell">
-        <aside class="sidebar">
-            <h2>Personal a Honorarios</h2>
-            <p>Panel del perfil Honorario</p>
-            <nav class="menu" aria-label="Menu principal">
-                <a class="menu-item" href="dashboard.php">Inicio <span class="menu-tag">Home</span></a>
-                <a class="menu-item active" href="decretos.php">Mis decretos <span class="menu-tag">Activo</span></a>
-                <a class="menu-item" href="convenios.php">Mis convenios <span class="menu-tag">Activo</span></a>
-                <a class="menu-item" href="informe_mensual.php">Informe mensual <span class="menu-tag">Prioridad</span></a>
-                <a class="menu-item" href="#">Carga PDF firmado <span class="menu-tag">Prox.</span></a>
-                <a class="menu-item" href="#">Historial <span class="menu-tag">Prox.</span></a>
-            </nav>
-        </aside>
+    <div class="shell honorario-layout">
+        <?php $honorarioActivePage = 'decretos.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <div class="content">
             <div class="wrap">
                 <div class="top">
+    <link rel="stylesheet" href="assets/honorario-navigation.css">
+    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
+    <script defer src="assets/honorario-pdf-picker.js"></script>
                         <?php require __DIR__ . '/src/municipal_brand.php'; ?>
 <h1>Decretos</h1>
                     <div>
@@ -120,8 +112,8 @@ $decrees = $list->fetchAll();
                                 <input type="date" name="decree_date" required>
                             </div>
                             <div>
-                                <label>Documento PDF</label>
-                                <input type="file" name="decree_pdf" accept="application/pdf">
+                                <label for="decree-pdf">Documento PDF</label>
+                                <input type="file" id="decree-pdf" name="decree_pdf" accept="application/pdf" data-pdf-picker>
                             </div>
                         </div>
                         <p><button class="btn" type="submit">Guardar decreto</button></p>

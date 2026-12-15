@@ -2914,6 +2914,9 @@ function statusBadge(string $s): string
                 min-height: auto;
                 position: relative;
                 border-right: 0;
+    <link rel="stylesheet" href="assets/honorario-navigation.css">
+    <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
+    <script defer src="assets/honorario-pdf-picker.js"></script>
                 border-bottom: 1px solid var(--border);
             }
             .field-group, .field-group-3, .field-group-4 { grid-template-columns: 1fr 1fr; }
@@ -2927,19 +2930,8 @@ function statusBadge(string $s): string
     </style>
 </head>
 <body>
-    <div class="shell">
-        <aside class="sidebar">
-            <h2 class="sidebar-brand">Personal a Honorarios</h2>
-            <p class="sidebar-subtitle">Panel del perfil Honorario</p>
-            <nav class="sidebar-menu" aria-label="Menu principal">
-                <a class="sidebar-link" href="dashboard.php">Inicio <span class="sidebar-tag">Home</span></a>
-                <a class="sidebar-link" href="decretos.php">Mis decretos <span class="sidebar-tag">Activo</span></a>
-                <a class="sidebar-link" href="convenios.php">Mis convenios <span class="sidebar-tag">Activo</span></a>
-                <a class="sidebar-link active" href="informe_mensual.php">Informe mensual <span class="sidebar-tag">Prioridad</span></a>
-                <a class="sidebar-link" href="#">Carga PDF firmado <span class="sidebar-tag">Prox.</span></a>
-                <a class="sidebar-link" href="#">Historial <span class="sidebar-tag">Prox.</span></a>
-            </nav>
-        </aside>
+    <div class="shell honorario-layout">
+        <?php $honorarioActivePage = 'informe_mensual.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <div class="content-shell">
             <header class="topbar">
@@ -3385,14 +3377,8 @@ function statusBadge(string $s): string
                             <small>El valor total incluye el impuesto.</small>
                         </div>
                         <div class="field">
-                            <label>Archivo de la boleta (PDF)</label>
-                            <?php if ($selectedBoletaFile !== null): ?>
-                                <p class="form-footer-note" style="margin:0 0 8px;">Archivo cargado: <?php echo htmlspecialchars((string) $selectedBoletaFile['original_name'], ENT_QUOTES, 'UTF-8'); ?></p>
-                            <?php endif; ?>
-                            <input type="file" name="boleta_pdf" accept="application/pdf" <?php echo $selectedBoletaFile === null ? 'required' : ''; ?>>
-                            <?php if ($selectedBoletaFile !== null): ?>
-                                <small>Selecciona un PDF solo si deseas reemplazar la boleta.</small>
-                            <?php endif; ?>
+                            <label for="wizard-boleta-pdf">Archivo de la boleta (PDF)</label>
+                            <?php require __DIR__ . '/src/wizard_boleta_picker.php'; ?>
                         </div>
                     </div>
 
@@ -3474,10 +3460,8 @@ function statusBadge(string $s): string
                             <small><?php echo $selectedManualAgreementFile !== null ? 'Selecciona otro PDF solo para reemplazarlo.' : 'Documento obligatorio.'; ?></small>
                         </div>
                         <div class="field">
-                            <label>Boleta (PDF)</label>
-                            <?php if ($selectedBoletaFile !== null): ?><small>Actual: <?php echo htmlspecialchars((string) $selectedBoletaFile['original_name'], ENT_QUOTES, 'UTF-8'); ?></small><?php endif; ?>
-                            <input type="file" name="boleta_pdf" accept="application/pdf">
-                            <small><?php echo $selectedBoletaFile !== null ? 'Selecciona otro PDF solo para reemplazarlo.' : 'Documento obligatorio.'; ?></small>
+                            <label for="wizard-boleta-pdf">Boleta (PDF)</label>
+                            <?php require __DIR__ . '/src/wizard_boleta_picker.php'; ?>
                         </div>
                     </div>
 
@@ -4316,6 +4300,7 @@ function statusBadge(string $s): string
             const pdfPreviewFrame = document.getElementById('pdfPreviewFrame');
             const closePdfPreviewModalButton = document.getElementById('closePdfPreviewModal');
             const pdfPreviewFooter = document.getElementById('pdfPreviewFooter');
+            let billPreviewUrl = '';
             const previewSignForm = document.getElementById('previewSignForm');
             const previewSignReportId = document.getElementById('previewSignReportId');
             const pdfTitle = document.getElementById('pdfPreviewTitle');
@@ -4349,6 +4334,7 @@ function statusBadge(string $s): string
                 item.type = 'button';
                 item.className = 'btn btn-ghost btn-sm';
                 item.textContent = source.dataset.reviewDocument;
+                if (billPreviewUrl) { URL.revokeObjectURL(billPreviewUrl); billPreviewUrl = ''; }
                 item.addEventListener('click', () => selectReviewDocument(index));
                 pdfDocumentNavList.append(item);
             });
@@ -4388,6 +4374,27 @@ function statusBadge(string $s): string
                     previewOpener = button;
                     const reviewIndex = reviewDocumentButtons.indexOf(button);
                     pdfDocumentNav.hidden = reviewIndex < 0;
+            const billInput = document.getElementById('wizard-boleta-pdf');
+            const billPreview = document.getElementById('wizard-boleta-preview');
+            if (billInput && billPreview) {
+                const savedUrl = billPreview.dataset.savedUrl;
+                billInput.addEventListener('change', () => {
+                    billPreview.hidden = !savedUrl && !billInput.files.length;
+                });
+                billPreview.addEventListener('click', () => {
+                    const file = billInput.files[0];
+                    if (file && !/\.pdf$/i.test(file.name)) return;
+                    if (billPreviewUrl) URL.revokeObjectURL(billPreviewUrl);
+                    billPreviewUrl = file ? URL.createObjectURL(new Blob([file], {type: 'application/pdf'})) : '';
+                    if (!billPreviewUrl && !savedUrl) return;
+                    billPreview.dataset.previewPdf = billPreviewUrl || savedUrl;
+                    openPdfPreview(billPreview);
+                    delete billPreview.dataset.previewPdf;
+                    pdfTitle.textContent = 'Vista previa de la boleta';
+                    pdfPreviewFrame.title = 'Vista previa de la boleta';
+                    closePdfPreviewModalButton?.focus();
+                });
+            }
                     if (reviewIndex >= 0) selectReviewDocument(reviewIndex);
                     else pdfPreviewFrame.src = button.dataset.previewPdf || '';
                     const signReportId = button.dataset.previewSignReport || '';

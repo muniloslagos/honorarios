@@ -34,6 +34,9 @@ try {
 <html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mi perfil | Honorarios</title>
 <style>body{font:16px system-ui;background:#f3f7fb;color:#17324a;margin:0}main{max-width:680px;margin:24px auto;background:#fff;padding:24px}label{display:block;margin:10px 0}button,select{font:inherit;padding:8px;max-width:100%}</style>
+<link rel="stylesheet" href="assets/honorario-navigation.css">
+<div class="honorario-layout">
+<?php $honorarioActivePage = 'perfil_direccion.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 <main>
 <?php require __DIR__ . '/src/municipal_brand.php'; ?>
 <a href="dashboard.php">Volver</a>
@@ -49,4 +52,4 @@ try {
 <button>Guardar</button>
 </form>
 <?php elseif ($error === ''): ?><p>No hay direcciones activas con un buzón asignado. Comunícate con el administrador.</p><?php endif; ?>
-</main></html>
+</main></div></html>

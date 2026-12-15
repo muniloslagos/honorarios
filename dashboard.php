@@ -407,23 +407,11 @@ $observationDate = !empty($lastObservation['observed_at']) ? formatDateEs((strin
             .hero { padding: 18px; }
         }
     </style>
+    <link rel="stylesheet" href="assets/honorario-navigation.css">
 </head>
 <body>
-    <div class="layout">
-        <aside class="sidebar">
-            <h2 class="brand">Personal a Honorarios</h2>
-            <p class="subtitle">Panel del perfil Honorario</p>
-
-            <nav class="menu" aria-label="Menu principal">
-                <a class="menu-item active" href="dashboard.php">Inicio <span class="menu-tag">Home</span></a>
-                <a class="menu-item" href="decretos.php">Mis decretos <span class="menu-tag">Activo</span></a>
-                <a class="menu-item" href="convenios.php">Mis convenios <span class="menu-tag">Activo</span></a>
-                <a class="menu-item" href="perfil_direccion.php">Mi perfil</a>
-                <a class="menu-item" href="informe_mensual.php">Informe mensual <span class="menu-tag">Prioridad</span></a>
-                <a class="menu-item" href="#">Carga PDF firmado <span class="menu-tag">Prox.</span></a>
-                <a class="menu-item" href="#">Historial <span class="menu-tag">Prox.</span></a>
-            </nav>
-        </aside>
+    <div class="layout honorario-layout">
+        <?php $honorarioActivePage = 'dashboard.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
 
         <main class="content">
             <?php require __DIR__ . '/src/municipal_brand.php'; ?>
