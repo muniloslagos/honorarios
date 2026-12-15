@@ -2242,7 +2242,7 @@ function statusBadge(string $s): string
         .pdf-document-nav-list button { width: 100%; min-width: 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
         .pdf-document-nav-list button[aria-current="true"] { background: #e2f2f5; border-color: #087286; color: #075665; }
         .pdf-document-nav-controls { display: flex; flex-wrap: wrap; gap: 6px; }
-        #downloadAllDocuments[hidden] { display: none; }
+        #downloadAllDocuments[hidden], #downloadAllDocumentsPdf[hidden] { display: none; }
         @media (max-width: 640px) {
             #pdfPreviewModal { padding: 6px; }
             .pdf-preview-body:has(.pdf-document-nav:not([hidden])) { flex-direction: column; }
@@ -3250,6 +3250,7 @@ function statusBadge(string $s): string
                             <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentPrevious" aria-label="Documento anterior" title="Documento anterior">←</button>
                             <button class="btn btn-ghost btn-sm" type="button" id="pdfDocumentNext" aria-label="Documento siguiente" title="Documento siguiente">→</button>
                             <button class="btn btn-sm" type="button" id="downloadAllDocuments" hidden>Descargar todo (ZIP)</button>
+                            <button class="btn btn-ghost btn-sm" type="button" id="downloadAllDocumentsPdf" title="PDF unificado para consulta; usa el ZIP para verificar firmas digitales" hidden>Descargar todo (PDF)</button>
                         </div>
                         <small id="downloadAllDocumentsStatus" role="status"></small>
                     </nav>
@@ -4332,6 +4333,7 @@ function statusBadge(string $s): string
             const pdfDocumentNav = document.getElementById('pdfDocumentNav');
             const pdfDocumentNavList = document.getElementById('pdfDocumentNavList');
             const downloadAllDocuments = document.getElementById('downloadAllDocuments');
+            const downloadAllDocumentsPdf = document.getElementById('downloadAllDocumentsPdf');
             const downloadAllDocumentsStatus = document.getElementById('downloadAllDocumentsStatus');
             const pdfDocumentPrevious = document.getElementById('pdfDocumentPrevious');
             const pdfDocumentNext = document.getElementById('pdfDocumentNext');
@@ -4407,6 +4409,7 @@ function statusBadge(string $s): string
                     previewOpener = button;
                     const signed = button.dataset.signedDocuments;
                     downloadAllDocuments.hidden = !signed;
+                    downloadAllDocumentsPdf.hidden = !signed;
                     if (!downloadAllDocuments.disabled) downloadAllDocumentsStatus.textContent = '';
                     const reviewIndex = signed ? 0 : reviewDocumentButtons.indexOf(button);
                     if (reviewIndex >= 0) renderPreviewNav(signed ? JSON.parse(signed) : reviewDocumentButtons.map(source => ({
@@ -4424,14 +4427,14 @@ function statusBadge(string $s): string
                     document.body.style.overflow = 'hidden';
                     if (reviewIndex >= 0) pdfDocumentNavList.children[reviewIndex].focus();
             };
-            downloadAllDocuments.addEventListener('click', async () => {
+            const downloadDocumentPackage = async (format) => {
                 if (downloadAllDocuments.hidden || downloadAllDocuments.disabled || !previewOpener?.dataset.signedDocuments) return;
                 const documents = activePreviewDocuments.slice();
                 const reportId = previewOpener.dataset.documentReport;
                 downloadAllDocuments.disabled = true;
+                downloadAllDocumentsPdf.disabled = true;
                 try {
-                    const {buildDocumentZip} = await import('./assets/document-zip.mjs');
-                    const zip = await buildDocumentZip(documents, async ({url, title}, remaining) => {
+                    const readDocument = async ({url, title}, remaining) => {
                         downloadAllDocumentsStatus.textContent = 'Descargando: ' + title + '…';
                         const response = await fetch(url, {cache: 'no-store', credentials: 'same-origin'});
                         if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) {
@@ -4439,22 +4442,41 @@ function statusBadge(string $s): string
                         }
                         if (Number(response.headers.get('Content-Length')) > remaining) throw new Error('La descarga supera los 256 MB.');
                         return response.arrayBuffer();
-                    });
-                    const url = URL.createObjectURL(zip);
+                    };
+                    const filename = 'Documentos_informe_' + reportId + '.' + format;
+                    let file;
+                    if (format === 'pdf') {
+                        if (!window.PDFLib) throw new Error('No se pudo cargar la herramienta para unir PDF.');
+                        let remaining = 256 * 1024 * 1024;
+                        const bytes = await mergePrintDocuments(documents.map(doc => ({...doc, name: doc.title})), filename, window.PDFLib, async doc => {
+                            const original = await readDocument(doc, remaining);
+                            remaining -= original.byteLength;
+                            if (remaining < 0) throw new Error('Los documentos superan los 256 MB.');
+                            return original;
+                        }, name => { downloadAllDocumentsStatus.textContent = 'Preparando copia imprimible: ' + name + '…'; });
+                        file = new Blob([bytes], {type: 'application/pdf'});
+                    } else {
+                        const {buildDocumentZip} = await import('./assets/document-zip.mjs');
+                        file = await buildDocumentZip(documents, readDocument);
+                    }
+                    const url = URL.createObjectURL(file);
                     const link = document.createElement('a');
                     link.href = url;
-                    link.download = 'Documentos_informe_' + reportId + '.zip';
+                    link.download = filename;
                     document.body.append(link);
                     link.click();
                     link.remove();
                     setTimeout(() => URL.revokeObjectURL(url), 30000);
-                    downloadAllDocumentsStatus.textContent = 'Archivo ZIP listo.';
+                    downloadAllDocumentsStatus.textContent = format === 'pdf' ? 'PDF unificado listo. Usa el ZIP para verificar firmas digitales.' : 'Archivo ZIP listo.';
                 } catch (error) {
                     downloadAllDocumentsStatus.textContent = error.message || 'No se pudo preparar la descarga.';
                 } finally {
                     downloadAllDocuments.disabled = false;
+                    downloadAllDocumentsPdf.disabled = false;
                 }
-            });
+            };
+            downloadAllDocuments.addEventListener('click', () => downloadDocumentPackage('zip'));
+            downloadAllDocumentsPdf.addEventListener('click', () => downloadDocumentPackage('pdf'));
             const billInput = document.getElementById('wizard-boleta-pdf');
             const billPreview = document.getElementById('wizard-boleta-preview');
             if (billInput && billPreview) {
