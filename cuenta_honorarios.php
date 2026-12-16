@@ -42,7 +42,7 @@ if ($mode === 'token') {
         if (!$tokenAccount) {
             $error = 'El enlace ya no es válido. Solicita uno nuevo.';
         } elseif ($activation = ($tokenAccount['password_hash'] === null)) {
-            $directions = db()->query("SELECT id,name FROM directions WHERE $directionFilter ORDER BY name")->fetchAll();
+            $directions = db()->query("SELECT id,name,mailbox_type FROM directions WHERE $directionFilter ORDER BY name")->fetchAll();
             if (!$directions) $error = 'No hay direcciones habilitadas. Contacta a Administración para completar tu registro.';
         }
     } catch (PDOException $e) {
@@ -184,11 +184,18 @@ form select {
 <?php foreach ($activationFields as $key => [$label, $max, $type, $autocomplete]): ?>
 <label><?=$esc($label)?><input name="<?=$key?>" type="<?=$type?>" maxlength="<?=$max?>" autocomplete="<?=$autocomplete?>" required value="<?=$esc($_SERVER['REQUEST_METHOD'] === 'POST' ? $value($key) : (string)($tokenAccount[$key] ?? ($key === 'email' ? $tokenAccount['recovery_email'] : '')))?>"></label>
 <?php endforeach; ?>
-<label>Dirección de pertenencia
+<label>Dirección o Departamento
 <select name="direction_id" required>
-<option value="">Selecciona tu dirección</option>
-<?php foreach ($directions as $direction): ?>
+<option value="">Selecciona tu dirección o departamento</option>
+<?php foreach (['Direcciones' => false, 'Departamentos' => true] as $group => $isDepartment): ?>
+<?php $options = array_filter($directions, static fn(array $direction): bool => (($direction['mailbox_type'] ?? '') === 'DEPARTAMENTO') === $isDepartment); ?>
+<?php if ($options): ?>
+<optgroup label="<?=$esc($group)?>">
+<?php foreach ($options as $direction): ?>
 <option value="<?=(int)$direction['id']?>" <?=(int)$direction['id'] === (int)($_SERVER['REQUEST_METHOD'] === 'POST' ? $value('direction_id') : $tokenAccount['direction_id']) ? 'selected' : ''?>><?=$esc($direction['name'])?></option>
+<?php endforeach; ?>
+</optgroup>
+<?php endif; ?>
 <?php endforeach; ?>
 </select></label>
 <?php endif; ?>
