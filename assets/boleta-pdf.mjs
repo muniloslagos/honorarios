@@ -14,7 +14,8 @@ export function parseBoleta(text) {
             fields.boleta_date = value.toISOString().slice(0, 10);
         }
     }
-    const amount = text.match(/^ *Total +Honorarios *: *\$? *(?:\r?\n *\$? *)?(\d{1,3}(?:[., ]\d{3})+|\d+) *(?:\.-)?[ |)]*$/im);
+    // Table borders can appear as pipes and PDF text can split the label and value.
+    const amount = text.match(/^[ |]*Total\s+Honorarios(?=[ :$|\r\n])[ :$|]*(?:\r?\n[ :$|]*)?(\d{1,3}(?:[., ]\d{3})+|\d+) *(?:\.-)?[ |)]*$/im);
     if (amount) {
         const value = Number(amount[1].replace(/\D/g, ''));
         if (value > 0 && value <= 999999999999) fields.boleta_amount = value;
@@ -82,6 +83,7 @@ async function recognizePage(page, signal, onWorkerError, zones) {
         state.onError = onWorkerError;
         signal?.throwIfAborted();
         await renderAt(2200);
+        let zoned = {};
         if (zones) {
             const rectangles = ['boleta_number','boleta_date','boleta_amount'].map(key => {
                 const zone = zones[key];
@@ -104,22 +106,37 @@ async function recognizePage(page, signal, onWorkerError, zones) {
                 }
                 try {
                     const {data} = await worker.recognize(strip);
-                    const zoned = parseBoleta('BOLETA DE HONORARIOS\n' + data.text);
+                    zoned = parseBoleta('BOLETA DE HONORARIOS\n' + data.text);
+                    onWorkerError.partial = zoned;
                     if (Object.keys(zoned).length === 3) return zoned;
+                    if (zoned.boleta_amount == null) {
+                        signal?.throwIfAborted();
+                        const {left, top, width, height} = rectangles[2];
+                        // Read the selected gross-amount row on its own at higher scale.
+                        strip.width = width * 2 + 24;
+                        strip.height = height * 2 + 24;
+                        stripContext.fillStyle = '#fff';
+                        stripContext.fillRect(0, 0, strip.width, strip.height);
+                        stripContext.drawImage(canvas, left, top, width, height, 12, 12, width * 2, height * 2);
+                        const gross = await worker.recognize(strip);
+                        const amount = parseBoleta('BOLETA DE HONORARIOS\n' + gross.data.text).boleta_amount;
+                        if (amount != null) zoned.boleta_amount = amount;
+                        if (Object.keys(zoned).length === 3) return zoned;
+                    }
                 } finally { strip.width = strip.height = 0; }
             }
         }
         signal?.throwIfAborted();
         const {data} = await worker.recognize(canvas);
         signal?.throwIfAborted();
-        const fields = parseBoleta(data.text);
+        const fields = {...parseBoleta(data.text), ...zoned};
         if (Object.keys(fields).length === 3 || longestSide * 3.5 <= 2200) return fields;
         // Report a partial first pass before retrying so the deadline can preserve it.
         onWorkerError.partial = fields;
         await renderAt(3000);
         const retry = await worker.recognize(canvas);
         signal?.throwIfAborted();
-        return {...fields, ...parseBoleta(retry.data.text)};
+        return {...fields, ...parseBoleta(retry.data.text), ...zoned};
     } finally {
         if (worker) await worker.terminate();
         canvas.width = canvas.height = 0;

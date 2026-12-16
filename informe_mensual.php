@@ -4043,7 +4043,7 @@ function statusBadge(string $s): string
     <script>
         const boletaZones = <?php echo json_encode(getBoletaTemplate($pdo)['zones'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
         if (document.getElementById('wizardActivitiesForm') || document.getElementById('wizardManualBoletaForm')) {
-            import('./assets/boleta-pdf.mjs?v=total-honorarios').then(module => module.warmBoletaOcr()).catch(() => {});
+            import('./assets/boleta-pdf.mjs?v=total-honorarios-fila').then(module => module.warmBoletaOcr()).catch(() => {});
         }
         const boletaReadingDialog = document.getElementById('boletaReadingDialog');
         let activeBoletaReading;
@@ -4073,7 +4073,7 @@ function statusBadge(string $s): string
                 feedback.textContent = 'Leyendo datos de la boleta…';
                 try {
                     if (typeof boletaReadingDialog.showModal === 'function' && !boletaReadingDialog.open) boletaReadingDialog.showModal();
-                    const {readBoleta} = await import('./assets/boleta-pdf.mjs?v=total-honorarios');
+                    const {readBoleta} = await import('./assets/boleta-pdf.mjs?v=total-honorarios-fila');
                     const data = await readBoleta(file, {signal, zones: boletaZones, onOcr: () => {
                         if (currentRevision === revision) feedback.textContent = 'Reconociendo la boleta con OCR en este navegador…';
                     }});

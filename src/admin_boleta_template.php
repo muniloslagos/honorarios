@@ -34,6 +34,6 @@
             <dt>Fecha de boleta</dt><dd data-test-result="boleta_date"></dd>
             <dt>Total Honorarios (monto bruto)</dt><dd data-test-result="boleta_amount"></dd>
         </dl>
-        <script type="module" src="assets/admin-boleta-template.mjs?v=total-honorarios"></script>
+        <script type="module" src="assets/admin-boleta-template.mjs?v=total-honorarios-fila"></script>
     <?php endif; ?>
 </form>
