@@ -14,7 +14,7 @@ export function parseBoleta(text) {
             fields.boleta_date = value.toISOString().slice(0, 10);
         }
     }
-    const amount = text.match(/^ *Total(?: +liquido)? *: *\$? *(?:\n *\$? *)?(\d{1,3}(?:[., ]\d{3})+|\d+) *(?:\.-)?[ |)]*$/im);
+    const amount = text.match(/^ *Total *: *\$? *(?:\r?\n *\$? *)?(\d{1,3}(?:[., ]\d{3})+|\d+) *(?:\.-)?[ |)]*$/im);
     if (amount) {
         const value = Number(amount[1].replace(/\D/g, ''));
         if (value > 0 && value <= 999999999999) fields.boleta_amount = value;

@@ -268,9 +268,9 @@ if (in_array((string) ($_GET['action'] ?? ''), ['preview_pdf', 'preview_draft_pd
         foreach (['boleta_number', 'boleta_date'] as $key) {
             if (isset($_POST[$key]) && is_string($_POST[$key])) $previewReport[$key] = substr($_POST[$key], 0, 100);
         }
-        $amount = str_replace(',', '.', (string) ($_POST['boleta_amount'] ?? ''));
-        if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/D', $amount)) $previewReport['boleta_amount'] = $amount;
-        if ($amount === '') $previewReport['boleta_amount'] = null;
+        $amountRaw = trim((string) ($_POST['boleta_amount'] ?? ''));
+        $amount = normalizeBoletaAmount($amountRaw);
+        if ($amount !== null || $amountRaw === '') $previewReport['boleta_amount'] = $amount;
         $previewReport['installment_number'] = (int) ($_POST['installment_number'] ?? $previewReport['installment_number']);
         header('Cache-Control: private, no-store');
     }
@@ -660,8 +660,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $agreementDateManual = trim((string) ($_POST['agreement_date_manual'] ?? ''));
             $boletaNumber = trim((string) ($_POST['boleta_number'] ?? ''));
             $boletaDate = trim((string) ($_POST['boleta_date'] ?? ''));
-            $boletaAmountRaw = str_replace(['.', ','], ['', '.'], trim((string) ($_POST['boleta_amount'] ?? '')));
-            $boletaAmount = $boletaAmountRaw !== '' && is_numeric($boletaAmountRaw) ? (float) $boletaAmountRaw : null;
+            $boletaAmount = normalizeBoletaAmount((string) ($_POST['boleta_amount'] ?? ''));
 
             if ($month < 1 || $month > 12 || $year < 2020) {
                 throw new RuntimeException('Mes o anio invalido.');
@@ -1000,8 +999,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $finalInstallment = $finalInstallmentRaw !== '' ? (int) $finalInstallmentRaw : null;
             $finalBoletaNumber = trim((string) ($_POST['boleta_number'] ?? ''));
             $finalBoletaDate = trim((string) ($_POST['boleta_date'] ?? ''));
-            $finalBoletaAmountRaw = str_replace(['.', ','], ['', '.'], trim((string) ($_POST['boleta_amount'] ?? '')));
-            $finalBoletaAmount = $finalBoletaAmountRaw !== '' && is_numeric($finalBoletaAmountRaw) ? (float) $finalBoletaAmountRaw : null;
+            $finalBoletaAmount = normalizeBoletaAmount((string) ($_POST['boleta_amount'] ?? ''));
 
             if ($finalSupervision === '') {
                 throw new RuntimeException('El administrador debe asignarte una dirección antes de guardar las actividades.');
@@ -1292,7 +1290,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $number = trim((string) ($_POST['boleta_number'] ?? ''));
             $date = trim((string) ($_POST['boleta_date'] ?? ''));
             $amountRaw = trim((string) ($_POST['boleta_amount'] ?? ''));
-            $amount = $amountRaw !== '' && is_numeric($amountRaw) ? (float) $amountRaw : null;
+            $normalizedAmount = normalizeBoletaAmount($amountRaw);
+            $amount = $normalizedAmount !== null ? (float) $normalizedAmount : null;
             $saveManualProfileRecords = isset($_POST['save_profile_records']);
             $manualAgreementNumber = trim((string) ($_POST['agreement_number_manual'] ?? ''));
             $manualAgreementDate = trim((string) ($_POST['agreement_date_manual'] ?? ''));
@@ -4044,7 +4043,7 @@ function statusBadge(string $s): string
     <script>
         const boletaZones = <?php echo json_encode(getBoletaTemplate($pdo)['zones'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
         if (document.getElementById('wizardActivitiesForm') || document.getElementById('wizardManualBoletaForm')) {
-            import('./assets/boleta-pdf.mjs').then(module => module.warmBoletaOcr()).catch(() => {});
+            import('./assets/boleta-pdf.mjs?v=total-exacto').then(module => module.warmBoletaOcr()).catch(() => {});
         }
         const boletaReadingDialog = document.getElementById('boletaReadingDialog');
         let activeBoletaReading;
@@ -4074,7 +4073,7 @@ function statusBadge(string $s): string
                 feedback.textContent = 'Leyendo datos de la boleta…';
                 try {
                     if (typeof boletaReadingDialog.showModal === 'function' && !boletaReadingDialog.open) boletaReadingDialog.showModal();
-                    const {readBoleta} = await import('./assets/boleta-pdf.mjs');
+                    const {readBoleta} = await import('./assets/boleta-pdf.mjs?v=total-exacto');
                     const data = await readBoleta(file, {signal, zones: boletaZones, onOcr: () => {
                         if (currentRevision === revision) feedback.textContent = 'Reconociendo la boleta con OCR en este navegador…';
                     }});

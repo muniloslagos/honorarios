@@ -39,6 +39,13 @@ function ensureHonorarioDbUser(array $authUser): array
     ];
 }
 
+function normalizeBoletaAmount(string $value): ?string
+{
+    // Campos HTML numéricos: el punto es decimal, no separador de miles.
+    $value = str_replace(',', '.', trim($value));
+    return preg_match('/^[0-9]{1,12}(?:\.[0-9]{1,2})?$/D', $value) ? $value : null;
+}
+
 function uploadPdf(array $file, string $folder): ?array
 {
     if (!isset($file['error']) || (int) $file['error'] === UPLOAD_ERR_NO_FILE) {
