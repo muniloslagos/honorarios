@@ -27,6 +27,32 @@ function honorarioAccountFindByEmail(string $email): ?array
     return count($rows) === 1 ? $rows[0] : null;
 }
 
+function honorarioAccountEmail(array $account, string $url): array
+{
+    $activation = $account['password_hash'] === null;
+    $name = trim((string) ($account['full_name'] ?? ''));
+    $greeting = $name !== '' ? 'Hola, ' . $name . ':' : 'Hola:';
+    $subject = $activation
+        ? 'Bienvenida al Sistema de Honorarios | Activa tu cuenta'
+        : 'Recupera tu contraseña del Sistema de Honorarios';
+    $action = $activation ? 'Activar mi cuenta' : 'Restablecer mi contraseña';
+    $intro = $activation
+        ? 'Te damos la bienvenida al Sistema de Honorarios de la Municipalidad de Los Lagos. En esta plataforma podrás registrar tus convenios y decretos, preparar tus informes mensuales de actividades y consultar los documentos asociados.'
+        : 'Recibimos una solicitud para restablecer tu contraseña del Sistema de Honorarios.';
+    $instruction = $activation
+        ? 'Para comenzar, completa tus datos y crea tu contraseña.'
+        : 'Abre el enlace para crear una nueva contraseña. Si no solicitaste el cambio, puedes ignorar este correo.';
+    $after = $activation ? 'Una vez activada tu cuenta, podrás ingresar con tu correo registrado y la contraseña que creaste. ' : '';
+    $notice = $after . 'El enlace es personal y de un solo uso. Si solicitas uno nuevo, el anterior dejará de funcionar.';
+    $esc = static fn(string $text): string => htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $html = '<p>' . $esc($greeting) . '</p><p>' . $esc($intro) . '</p><p>' . $esc($instruction)
+        . '</p><p><a href="' . $esc($url) . '">' . $esc($action) . '</a></p><p>' . $esc($notice)
+        . '</p><p>Saludos,<br><strong>Municipalidad de Los Lagos</strong><br>Sistema de Honorarios</p>';
+    $text = implode("\n\n", [$greeting, $intro, $instruction, $action . ': ' . $url, $notice,
+        "Saludos,\nMunicipalidad de Los Lagos\nSistema de Honorarios"]);
+    return [$subject, $html, $text];
+}
+
 function honorarioAccountSend(array $account): void
 {
     require_once __DIR__ . '/mailer.php';
@@ -41,9 +67,8 @@ function honorarioAccountSend(array $account): void
     if (!$stmt->rowCount()) return;
     $url = $base . '/cuenta_honorarios.php?token=' . $token;
     try {
-        sendSmtpMail($account['recovery_email'], $account['full_name'], 'Configura tu contraseña de Honorarios',
-            '<p>Usa este enlace de un solo uso. Si solicitas otro, el enlace anterior dejará de funcionar.</p><p><a href="' . htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '">Crear o restablecer contraseña</a></p>',
-            "Enlace de un solo uso. Si solicitas otro, el enlace anterior dejará de funcionar:\n" . $url);
+        [$subject, $html, $text] = honorarioAccountEmail($account, $url);
+        sendSmtpMail($account['recovery_email'], $account['full_name'], $subject, $html, $text);
     } catch (Throwable $e) {
         db()->prepare('UPDATE honorario_accounts SET token_hash=NULL,expires_at=NULL WHERE user_id=? AND token_hash=?')->execute([$account['user_id'], $digest]);
         throw new RuntimeException('No se pudo enviar el correo. Revisa la configuración SMTP e intenta en cinco minutos.');
