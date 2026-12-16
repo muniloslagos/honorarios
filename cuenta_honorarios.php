@@ -116,7 +116,7 @@ body{margin:0;background:#f3f7fb;color:#17324a;font:16px system-ui}main{max-widt
 <?php elseif (in_array($mode, ['cambiar','token'], true)): ?>
 <?php if ($mode === 'cambiar'): ?><label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required></label><?php endif; ?>
 <label>Nueva contraseña<input type="password" name="password" autocomplete="new-password" required></label>
-<label>Confirmar contraseña<input type="password" name="confirm" autocomplete="new-password" minlength="12" required></label>
+<label>Confirmar contraseña<input type="password" name="confirm" autocomplete="new-password" required></label>
 <?php endif; ?>
 <button type="submit"><?=in_array($mode,['alta','recuperar'],true) ? 'Enviar enlace' : 'Guardar contraseña'?></button>
 </form>
