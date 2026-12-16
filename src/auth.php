@@ -118,10 +118,9 @@ function authenticateLocalUser(string $username, string $password): ?array
     $normalizedUsername = strtolower(trim($username));
     $normalizedPassword = (string) $password;
     require_once __DIR__ . '/honorario_accounts.php';
-    $accountRun = honorarioAccountRun($normalizedUsername);
-    if ($accountRun !== '') {
+    if (filter_var($normalizedUsername, FILTER_VALIDATE_EMAIL)) {
         try {
-            $account = honorarioAccountFind($accountRun);
+            $account = honorarioAccountFindByEmail($normalizedUsername);
             if ($account) {
                 if ((int)$account['is_active'] !== 1 || !$account['password_hash'] || !password_verify($normalizedPassword, $account['password_hash'])) return null;
                 return ['role' => ROLE_HONORARIO, 'user_info' => [

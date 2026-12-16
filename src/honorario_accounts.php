@@ -15,6 +15,18 @@ function honorarioAccountFind(string $run): ?array
     return $stmt->fetch() ?: null;
 }
 
+function honorarioAccountFindByEmail(string $email): ?array
+{
+    $email = trim($email);
+    if (strlen($email) > 180 || !filter_var($email, FILTER_VALIDATE_EMAIL)) return null;
+    $stmt = db()->prepare("SELECT a.*,u.run,u.full_name,u.profession_experience,u.is_active
+        FROM honorario_accounts a JOIN system_users u ON u.id=a.user_id
+        WHERE LOWER(a.recovery_email)=LOWER(?) AND u.role='HONORARIO' LIMIT 2");
+    $stmt->execute([$email]);
+    $rows = $stmt->fetchAll();
+    return count($rows) === 1 ? $rows[0] : null;
+}
+
 function honorarioAccountSend(array $account): void
 {
     require_once __DIR__ . '/mailer.php';

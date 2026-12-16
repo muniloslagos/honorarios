@@ -88,6 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <form method="post">
                 <div class="field">
                     <label for="login-username">Correo o usuario</label>
+                    <small>Si tienes una cuenta individual de Honorarios, usa tu correo registrado.</small>
                     <input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
                 </div>
                 <div class="field">

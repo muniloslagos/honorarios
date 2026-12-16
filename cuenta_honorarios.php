@@ -67,7 +67,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
             $message = 'Si existe una cuenta habilitada, recibirás un enlace en su correo registrado.';
             if (time() - (int)($_SESSION['honorario_recovery_at'] ?? 0) >= 30) {
                 $_SESSION['honorario_recovery_at'] = time();
-                $account = $run !== '' ? honorarioAccountFind($run) : null;
+                $account = honorarioAccountFindByEmail($value('email'));
                 if ($account && (int)$account['is_active'] === 1) honorarioAccountSend($account);
             }
         } elseif ($mode === 'alta') {
@@ -82,6 +82,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
             $stmt->execute([$run]);
             $user = $stmt->fetch();
             if (!$user || (int)$user['is_active'] !== 1) throw new RuntimeException('La cuenta de Honorarios no está activa.');
+            $duplicateEmail = $pdo->prepare('SELECT 1 FROM honorario_accounts WHERE LOWER(recovery_email)=LOWER(?) AND user_id<>? LIMIT 1');
+            $duplicateEmail->execute([$email, $user['id']]);
+            if ($duplicateEmail->fetchColumn()) throw new RuntimeException('Ese correo ya está registrado para otra cuenta de Honorarios.');
             $pdo->prepare('INSERT INTO honorario_accounts (user_id,recovery_email) VALUES (?,?) ON DUPLICATE KEY UPDATE user_id=user_id')->execute([$user['id'],$email]);
             $account = honorarioAccountFind($run);
             if (!$account || strcasecmp($account['recovery_email'], $email) !== 0 || $account['password_hash'] !== null) {
@@ -133,7 +136,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
                 $stmt->execute([$hash, $account['user_id'], $account['password_hash']]);
                 if (!$stmt->rowCount()) throw new RuntimeException('La contraseña cambió. Vuelve a intentarlo.');
             }
-            $message = 'Contraseña actualizada. Ya puedes ingresar con tu RUN y la nueva contraseña.';
+            $message = $activation
+                ? 'Registro completado. Ya puedes iniciar sesión con tu correo registrado y la contraseña que acabas de crear.'
+                : 'Contraseña actualizada. Ya puedes iniciar sesión con tu correo registrado y la nueva contraseña.';
             $completed = true;
         }
     } catch (Throwable $e) {
@@ -166,21 +171,23 @@ form select {
 }
 </style>
 <main>
-<h1><?=$esc($title)?></h1>
+<h1><?=$esc($activation && $completed ? 'Registro completado' : $title)?></h1>
 <?php if ($error !== ''): ?><p role="alert"><?=$esc($error)?></p><?php endif; ?>
 <?php if ($message !== ''): ?><p role="status"><?=$esc($message)?></p><?php endif; ?>
 <?php if (!$completed && ($mode !== 'token' || ($tokenAccount && (!$activation || $directions)))): ?>
 <form method="post">
 <input type="hidden" name="csrf" value="<?=$esc($_SESSION['honorario_account_csrf'])?>">
-<?php if (in_array($mode, ['alta','recuperar'], true)): ?>
+<?php if ($mode === 'alta'): ?>
 <label>RUN con guion<input name="run" maxlength="12" autocomplete="username" required></label>
+<?php elseif ($mode === 'recuperar'): ?>
+<label>Correo registrado<input name="email" type="email" maxlength="180" autocomplete="email" required></label>
 <?php endif; ?>
 <?php if ($mode === 'alta'): ?>
 <label>Nombre completo<input name="name" maxlength="180" required></label>
 <label>Correo de activación y recuperación<input name="email" type="email" maxlength="180" required></label>
 <?php elseif (in_array($mode, ['cambiar','token'], true)): ?>
 <?php if ($activation): ?>
-<p><strong>RUN:</strong> <?=$esc($tokenAccount['run'])?><br><strong>Correo registrado:</strong> <?=$esc($tokenAccount['recovery_email'])?></p>
+<p><strong>RUN:</strong> <?=$esc($tokenAccount['run'])?><br><strong>Correo de acceso:</strong> <?=$esc($tokenAccount['recovery_email'])?></p>
 <?php foreach ($activationFields as $key => [$label, $max, $type, $autocomplete]): ?>
 <label><?=$esc($label)?><input name="<?=$key?>" type="<?=$type?>" maxlength="<?=$max?>" autocomplete="<?=$autocomplete?>" required value="<?=$esc($_SERVER['REQUEST_METHOD'] === 'POST' ? $value($key) : (string)($tokenAccount[$key] ?? ($key === 'email' ? $tokenAccount['recovery_email'] : '')))?>"></label>
 <?php endforeach; ?>
@@ -206,6 +213,10 @@ form select {
 <button type="submit"><?=in_array($mode,['alta','recuperar'],true) ? 'Enviar enlace' : 'Guardar contraseña'?></button>
 </form>
 <?php endif; ?>
+<?php if ($mode === 'token' && $completed): ?>
+<p><a href="login.php">Ir a iniciar sesión</a></p>
+<?php else: ?>
 <p><a href="<?=$mode === 'cambiar' ? 'perfil_direccion.php' : ($mode === 'alta' ? homePathForRole((string)$actor['role']) : 'login.php')?>">Volver</a></p>
+<?php endif; ?>
 </main>
 </html>
