@@ -62,15 +62,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $message = 'Invitación registrada. Si ya se envió recientemente, espera cinco minutos antes de reenviarla.';
         } else {
             $password = $value('password');
-            if (strlen($password) > 72 || mb_strlen($password, 'UTF-8') < 12 || str_contains($password, "\0") || $password !== $value('confirm')) {
-                throw new RuntimeException('Usa una contraseña de al menos 12 caracteres (máximo 72 bytes) y confirma que coincida.');
+            if ($password === '' || strlen($password) > 72 || str_contains($password, "\0") || $password !== $value('confirm')) {
+                throw new RuntimeException('Ingresa una contraseña de hasta 72 bytes y confirma que coincida.');
             }
             $hash = password_hash($password, PASSWORD_DEFAULT);
             if ($mode === 'token') {
-                if (!preg_match('/^[a-f0-9]{64}$/D', $token)) throw new RuntimeException('El enlace no es válido o ya venció.');
-                $stmt = $pdo->prepare("UPDATE honorario_accounts a JOIN system_users u ON u.id=a.user_id SET a.password_hash=?, a.token_hash=NULL,a.expires_at=NULL WHERE a.token_hash=? AND a.expires_at>UTC_TIMESTAMP() AND u.is_active=1 AND u.role='HONORARIO'");
+                if (!preg_match('/^[a-f0-9]{64}$/D', $token)) throw new RuntimeException('El enlace no es válido.');
+                $stmt = $pdo->prepare("UPDATE honorario_accounts a JOIN system_users u ON u.id=a.user_id SET a.password_hash=?, a.token_hash=NULL,a.expires_at=NULL WHERE a.token_hash=? AND (a.expires_at IS NULL OR a.expires_at>UTC_TIMESTAMP()) AND u.is_active=1 AND u.role='HONORARIO'");
                 $stmt->execute([$hash, hash('sha256', $token)]);
-                if (!$stmt->rowCount()) throw new RuntimeException('El enlace no es válido, ya se usó o venció.');
+                if (!$stmt->rowCount()) throw new RuntimeException('El enlace ya no es válido. Solicita uno nuevo.');
             } else {
                 $account = honorarioAccountFind((string)$actor['run']);
                 if (!$account || (int)$account['is_active'] !== 1 || !password_verify($value('current'), (string)$account['password_hash'])) {
@@ -115,7 +115,7 @@ body{margin:0;background:#f3f7fb;color:#17324a;font:16px system-ui}main{max-widt
 <label>Correo de activación y recuperación<input name="email" type="email" maxlength="180" required></label>
 <?php elseif (in_array($mode, ['cambiar','token'], true)): ?>
 <?php if ($mode === 'cambiar'): ?><label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required></label><?php endif; ?>
-<label>Nueva contraseña (mínimo 12 caracteres)<input type="password" name="password" autocomplete="new-password" minlength="12" required></label>
+<label>Nueva contraseña<input type="password" name="password" autocomplete="new-password" required></label>
 <label>Confirmar contraseña<input type="password" name="confirm" autocomplete="new-password" minlength="12" required></label>
 <?php endif; ?>
 <button type="submit"><?=in_array($mode,['alta','recuperar'],true) ? 'Enviar enlace' : 'Guardar contraseña'?></button>

@@ -24,14 +24,14 @@ function honorarioAccountSend(array $account): void
     }
     $token = bin2hex(random_bytes(32));
     $digest = hash('sha256', $token);
-    $stmt = db()->prepare('UPDATE honorario_accounts SET token_hash=?, expires_at=DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 MINUTE), requested_at=UTC_TIMESTAMP() WHERE user_id=? AND (requested_at IS NULL OR requested_at <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE))');
+    $stmt = db()->prepare('UPDATE honorario_accounts SET token_hash=?, expires_at=NULL, requested_at=UTC_TIMESTAMP() WHERE user_id=? AND (requested_at IS NULL OR requested_at <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE))');
     $stmt->execute([$digest, $account['user_id']]);
     if (!$stmt->rowCount()) return;
     $url = $base . '/cuenta_honorarios.php?token=' . $token;
     try {
         sendSmtpMail($account['recovery_email'], $account['full_name'], 'Configura tu contraseña de Honorarios',
-            '<p>Usa este enlace de un solo uso, válido durante 30 minutos:</p><p><a href="' . htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '">Crear o restablecer contraseña</a></p>',
-            "Enlace de un solo uso, válido durante 30 minutos:\n" . $url);
+            '<p>Usa este enlace de un solo uso. Si solicitas otro, el enlace anterior dejará de funcionar.</p><p><a href="' . htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '">Crear o restablecer contraseña</a></p>',
+            "Enlace de un solo uso. Si solicitas otro, el enlace anterior dejará de funcionar:\n" . $url);
     } catch (Throwable $e) {
         db()->prepare('UPDATE honorario_accounts SET token_hash=NULL,expires_at=NULL WHERE user_id=? AND token_hash=?')->execute([$account['user_id'], $digest]);
         throw new RuntimeException('No se pudo enviar el correo. Revisa la configuración SMTP e intenta en cinco minutos.');
