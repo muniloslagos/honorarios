@@ -23,7 +23,17 @@
                 </div>
             </fieldset>
         <?php endforeach; ?>
-        <button class="btn" type="submit">Guardar plantilla</button>
-        <script type="module" src="assets/admin-boleta-template.mjs"></script>
+        <div class="smtp-actions">
+            <button class="btn" type="submit">Guardar plantilla</button>
+            <button class="btn light" type="button" id="boleta-template-test" disabled>Probar lectura</button>
+        </div>
+        <p>La prueba usa la boleta de ejemplo y las zonas actuales, aunque aún no hayas guardado la plantilla.</p>
+        <p id="boleta-template-test-status" role="status"></p>
+        <dl id="boleta-template-test-results" hidden>
+            <dt>Número de boleta</dt><dd data-test-result="boleta_number"></dd>
+            <dt>Fecha de boleta</dt><dd data-test-result="boleta_date"></dd>
+            <dt>Valor total de la boleta</dt><dd data-test-result="boleta_amount"></dd>
+        </dl>
+        <script type="module" src="assets/admin-boleta-template.mjs?v=prueba-lectura"></script>
     <?php endif; ?>
 </form>
