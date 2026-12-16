@@ -829,6 +829,28 @@ if (count($agreements) > 0) {
         }
 
         .modal-body { padding: 16px; }
+        .functions-modal {
+            display: flex;
+            flex-direction: column;
+            max-height: calc(100vh - 32px);
+            max-height: calc(100dvh - 32px);
+        }
+        .functions-modal > .modal-head { flex-shrink: 0; }
+        .functions-modal > .modal-body,
+        .functions-modal form {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+        .functions-modal .function-list {
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding: 3px;
+        }
+        .functions-modal .form-hint,
+        .functions-modal .modal-actions { flex-shrink: 0; }
+        .functions-modal .modal-actions { border-top: 1px solid var(--c-border); padding-top: 12px; }
 
         .modal-actions {
             display: flex;
@@ -1081,13 +1103,13 @@ if (count($agreements) > 0) {
     </div>
 
     <div id="createFunctionsModalBg" class="modal-bg" aria-hidden="true">
-        <div class="modal">
+        <div class="modal functions-modal">
             <div class="modal-head">
                 <h3>Funciones del convenio</h3>
             </div>
             <div class="modal-body">
                 <p class="form-hint">Agrega una funcion por campo. Puedes sumar o quitar filas segun necesites.</p>
-                <div id="createFunctionsRows"></div>
+                <div id="createFunctionsRows" class="function-list"></div>
                 <div class="modal-actions">
                     <button class="btn btn-soft" type="button" id="addCreateFunctionRow">Agregar otra funcion</button>
                     <button class="btn btn-primary" type="button" id="saveCreateFunctions">Guardar funciones</button>
@@ -1111,7 +1133,7 @@ if (count($agreements) > 0) {
     </dialog>
 
     <div id="editFunctionsModalBg" class="modal-bg" aria-hidden="true">
-        <div class="modal">
+        <div class="modal functions-modal">
             <div class="modal-head">
                 <h3 id="editFunctionsTitle">Editar funciones</h3>
             </div>
@@ -1120,7 +1142,7 @@ if (count($agreements) > 0) {
                 <form method="post" id="editFunctionsForm">
                     <input type="hidden" name="update_agreement_functions" value="1">
                     <input type="hidden" name="agreement_id" id="editAgreementId" value="0">
-                    <div id="editFunctionsRows"></div>
+                    <div id="editFunctionsRows" class="function-list"></div>
                     <div class="modal-actions">
                         <button class="btn btn-soft" type="button" id="addEditFunctionRow">Agregar otra funcion</button>
                         <button class="btn btn-primary" type="submit">Guardar cambios</button>
@@ -1317,7 +1339,9 @@ if (count($agreements) > 0) {
                 createModalBg.style.display = 'none';
             });
             addCreateRow.addEventListener('click', () => {
-                createRows.appendChild(createFunctionRow('', 0));
+                const row = createRows.appendChild(createFunctionRow('', 0));
+                row.scrollIntoView({block: 'nearest'});
+                row.querySelector('textarea')?.focus({preventScroll: true});
             });
             saveCreateRows.addEventListener('click', () => {
                 const values = currentCreateValues();
@@ -1368,6 +1392,7 @@ if (count($agreements) > 0) {
             const row = createFunctionRow(text, id, true);
             row.bindForEdit();
             editRows.appendChild(row);
+            return row;
         }
 
         if (editModalBg && editRows && editAgreementId && editTitle) {
@@ -1410,7 +1435,9 @@ if (count($agreements) > 0) {
 
             if (addEditRow) {
                 addEditRow.addEventListener('click', () => {
-                    addEditRowWithData(0, '');
+                    const row = addEditRowWithData(0, '');
+                    row.scrollIntoView({block: 'nearest'});
+                    row.querySelector('textarea')?.focus({preventScroll: true});
                 });
             }
 
