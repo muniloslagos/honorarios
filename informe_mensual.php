@@ -3086,9 +3086,9 @@ function statusBadge(string $s): string
                             <input type="date" name="boleta_date" id="boletaDateInput">
                         </div>
                         <div class="field manual-create-boleta-field" style="display:none;">
-                            <label>Valor total de la boleta</label>
+                            <label>Total Honorarios (monto bruto)</label>
                             <input type="number" min="0" step="1" name="boleta_amount" id="boletaAmountInput" placeholder="Ej: 805125">
-                            <small>El valor total incluye el impuesto.</small>
+                            <small>Usa la fila «Total Honorarios», antes de descontar la retención.</small>
                         </div>
                     </div>
 
@@ -3379,9 +3379,9 @@ function statusBadge(string $s): string
                             <input type="date" name="boleta_date" required value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_date'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>">
                         </div>
                         <div class="field">
-                            <label>Valor total de la boleta</label>
+                            <label>Total Honorarios (monto bruto)</label>
                             <input type="number" min="1" step="1" name="boleta_amount" required value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_amount'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" placeholder="Ej: 805125">
-                            <small>El valor total incluye el impuesto.</small>
+                            <small>Usa la fila «Total Honorarios», antes de descontar la retención.</small>
                         </div>
                         <div class="field">
                             <label for="wizard-boleta-pdf">Archivo de la boleta (PDF)</label>
@@ -3483,9 +3483,9 @@ function statusBadge(string $s): string
                             <input type="date" name="boleta_date" value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_date'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>">
                         </div>
                         <div class="field">
-                            <label>Valor total de la boleta</label>
+                            <label>Total Honorarios (monto bruto)</label>
                             <input type="number" min="1" step="1" name="boleta_amount" value="<?php echo htmlspecialchars((string) ($selectedReport['boleta_amount'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" placeholder="Ej: 805125">
-                            <small>El valor total incluye el impuesto.</small>
+                            <small>Usa la fila «Total Honorarios», antes de descontar la retención.</small>
                         </div>
                     </div>
                     <?php $restoreManualProfileFields = $error !== '' && ($_POST['action'] ?? '') === 'save_manual_boleta' && isset($_POST['save_profile_records']); ?>
@@ -3840,7 +3840,7 @@ function statusBadge(string $s): string
                                                 <input type="hidden" name="action" value="save_manual_boleta"><input type="hidden" name="report_id" value="<?php echo $reportId; ?>">
                                                 <label>N.º boleta<input name="boleta_number" value="<?php echo htmlspecialchars((string)($r['boleta_number'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"></label>
                                                 <label>Fecha<input type="date" name="boleta_date" value="<?php echo htmlspecialchars((string)($r['boleta_date'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"></label>
-                                                <label>Valor total<input type="number" min="0" step="1" name="boleta_amount" value="<?php echo htmlspecialchars((string)($r['boleta_amount'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"><small>El valor total incluye el impuesto.</small></label>
+                                                <label>Total Honorarios (monto bruto)<input type="number" min="0" step="1" name="boleta_amount" value="<?php echo htmlspecialchars((string)($r['boleta_amount'] ?? ''),ENT_QUOTES,'UTF-8'); ?>"><small>Usa la fila «Total Honorarios», antes de descontar la retención.</small></label>
                                                 <label>PDF de boleta<input type="file" name="boleta_pdf" accept="application/pdf"></label>
                                                 <button class="btn btn-sm" type="submit">Guardar boleta</button>
                                             </form>
@@ -4043,7 +4043,7 @@ function statusBadge(string $s): string
     <script>
         const boletaZones = <?php echo json_encode(getBoletaTemplate($pdo)['zones'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
         if (document.getElementById('wizardActivitiesForm') || document.getElementById('wizardManualBoletaForm')) {
-            import('./assets/boleta-pdf.mjs?v=total-exacto').then(module => module.warmBoletaOcr()).catch(() => {});
+            import('./assets/boleta-pdf.mjs?v=total-honorarios').then(module => module.warmBoletaOcr()).catch(() => {});
         }
         const boletaReadingDialog = document.getElementById('boletaReadingDialog');
         let activeBoletaReading;
@@ -4073,7 +4073,7 @@ function statusBadge(string $s): string
                 feedback.textContent = 'Leyendo datos de la boleta…';
                 try {
                     if (typeof boletaReadingDialog.showModal === 'function' && !boletaReadingDialog.open) boletaReadingDialog.showModal();
-                    const {readBoleta} = await import('./assets/boleta-pdf.mjs?v=total-exacto');
+                    const {readBoleta} = await import('./assets/boleta-pdf.mjs?v=total-honorarios');
                     const data = await readBoleta(file, {signal, zones: boletaZones, onOcr: () => {
                         if (currentRevision === revision) feedback.textContent = 'Reconociendo la boleta con OCR en este navegador…';
                     }});

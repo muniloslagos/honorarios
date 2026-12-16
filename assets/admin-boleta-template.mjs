@@ -1,4 +1,4 @@
-import {openBoletaPdf, readBoleta} from './boleta-pdf.mjs?v=total-exacto';
+import {openBoletaPdf, readBoleta} from './boleta-pdf.mjs?v=total-honorarios';
 
 const form = document.getElementById('boleta-template-form');
 const picker = document.getElementById('boleta-template-file');
