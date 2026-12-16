@@ -1010,8 +1010,14 @@ if (count($agreements) > 0) {
                             <input type="number" id="agreementInstallments" placeholder="Según vigencia" readonly>
                         </div>
                         <div class="field">
-                            <label>Programa o item</label>
-                            <input name="program_item" required placeholder="Ej: Programa de apoyo comunitario">
+                            <div class="field-label-help">
+                                <label for="agreement-program">Programa o imputación presupuestaria</label>
+                                <span class="field-help">
+                                    <button class="field-help-button" type="button" aria-label="Ayuda sobre programa o imputación presupuestaria" aria-describedby="agreement-program-help">?</button>
+                                    <span class="field-help-tip" id="agreement-program-help" role="tooltip">Si tus servicios corresponden a un programa municipal, escribe su nombre, por ejemplo, «Programa apoyo familiar». Si el convenio indica una imputación presupuestaria, copia el código o la denominación que figura en el convenio o en el decreto que lo aprueba. Si no aparece, consulta a Finanzas.</span>
+                                </span>
+                            </div>
+                            <input id="agreement-program" name="program_item" aria-describedby="agreement-program-help" required placeholder="Ej.: Programa apoyo familiar">
                         </div>
                         <div class="field">
                             <label>Profesión, oficio y/o experiencia</label>
