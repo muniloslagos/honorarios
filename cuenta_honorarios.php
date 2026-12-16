@@ -26,7 +26,37 @@ $token = is_string($_GET['token'] ?? null) ? $_GET['token'] : '';
 $message = '';
 $error = '';
 $completed = false;
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+$tokenAccount = null;
+$activation = false;
+$directions = [];
+$directionFilter = "is_active=1 AND NULLIF(sgd_mailbox_id,'') IS NOT NULL AND NULLIF(sgd_document_type_id,'') IS NOT NULL";
+if ($mode === 'token') {
+    try {
+        if (preg_match('/^[a-f0-9]{64}$/D', $token)) {
+            $lookup = db()->prepare("SELECT a.recovery_email,a.password_hash,u.run,u.first_names,u.last_names,u.email,u.phone,u.profession_experience,u.direction_id
+                FROM honorario_accounts a JOIN system_users u ON u.id=a.user_id
+                WHERE a.token_hash=? AND (a.expires_at IS NULL OR a.expires_at>UTC_TIMESTAMP()) AND u.is_active=1 AND u.role='HONORARIO'");
+            $lookup->execute([hash('sha256', $token)]);
+            $tokenAccount = $lookup->fetch() ?: null;
+        }
+        if (!$tokenAccount) {
+            $error = 'El enlace ya no es válido. Solicita uno nuevo.';
+        } elseif ($activation = ($tokenAccount['password_hash'] === null)) {
+            $directions = db()->query("SELECT id,name FROM directions WHERE $directionFilter ORDER BY name")->fetchAll();
+            if (!$directions) $error = 'No hay direcciones habilitadas. Contacta a Administración para completar tu registro.';
+        }
+    } catch (PDOException $e) {
+        $error = 'No se pudo abrir el formulario. Contacta a Administración.';
+    }
+}
+$activationFields = [
+    'first_names' => ['Nombres', 120, 'text', 'given-name'],
+    'last_names' => ['Apellidos', 120, 'text', 'family-name'],
+    'email' => ['Correo de contacto', 180, 'email', 'email'],
+    'phone' => ['Teléfono', 30, 'tel', 'tel'],
+    'profession_experience' => ['Profesión, oficio o experiencia', 255, 'text', 'organization-title'],
+];
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
     try {
         if (!hash_equals($_SESSION['honorario_account_csrf'], $value('csrf'))) {
             throw new RuntimeException('La sesión del formulario venció. Vuelve a abrirlo.');
@@ -67,9 +97,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $hash = password_hash($password, PASSWORD_DEFAULT);
             if ($mode === 'token') {
-                if (!preg_match('/^[a-f0-9]{64}$/D', $token)) throw new RuntimeException('El enlace no es válido.');
-                $stmt = $pdo->prepare("UPDATE honorario_accounts a JOIN system_users u ON u.id=a.user_id SET a.password_hash=?, a.token_hash=NULL,a.expires_at=NULL WHERE a.token_hash=? AND (a.expires_at IS NULL OR a.expires_at>UTC_TIMESTAMP()) AND u.is_active=1 AND u.role='HONORARIO'");
-                $stmt->execute([$hash, hash('sha256', $token)]);
+                $validToken = "a.token_hash=? AND (a.expires_at IS NULL OR a.expires_at>UTC_TIMESTAMP()) AND u.is_active=1 AND u.role='HONORARIO'";
+                if ($activation) {
+                    $profile = [];
+                    foreach ($activationFields as $key => [$label, $max]) {
+                        $profile[$key] = trim($value($key));
+                        if ($profile[$key] === '' || mb_strlen($profile[$key], 'UTF-8') > $max) {
+                            throw new RuntimeException("Completa el campo $label (máximo $max caracteres).");
+                        }
+                    }
+                    $fullName = $profile['first_names'] . ' ' . $profile['last_names'];
+                    if (mb_strlen($fullName, 'UTF-8') > 180 || !filter_var($profile['email'], FILTER_VALIDATE_EMAIL)) {
+                        throw new RuntimeException('Ingresa un correo válido y un nombre completo de hasta 180 caracteres.');
+                    }
+                    $directionId = (int) $value('direction_id');
+                    if (!in_array($directionId, array_map('intval', array_column($directions, 'id')), true)) {
+                        throw new RuntimeException('Selecciona una dirección habilitada.');
+                    }
+                    $stmt = $pdo->prepare("UPDATE honorario_accounts a JOIN system_users u ON u.id=a.user_id
+                        JOIN (SELECT id FROM directions WHERE $directionFilter) d ON d.id=?
+                        SET a.password_hash=?,a.token_hash=NULL,a.expires_at=NULL,u.first_names=?,u.last_names=?,u.full_name=?,u.email=?,u.phone=?,u.profession_experience=?,u.direction_id=d.id
+                        WHERE $validToken AND a.password_hash IS NULL");
+                    $stmt->execute([$directionId, $hash, $profile['first_names'], $profile['last_names'], $fullName, $profile['email'], $profile['phone'], $profile['profession_experience'], hash('sha256', $token)]);
+                } else {
+                    $stmt = $pdo->prepare("UPDATE honorario_accounts a JOIN system_users u ON u.id=a.user_id SET a.password_hash=?,a.token_hash=NULL,a.expires_at=NULL WHERE $validToken AND a.password_hash IS NOT NULL");
+                    $stmt->execute([$hash, hash('sha256', $token)]);
+                }
                 if (!$stmt->rowCount()) throw new RuntimeException('El enlace ya no es válido. Solicita uno nuevo.');
             } else {
                 $account = honorarioAccountFind((string)$actor['run']);
@@ -90,7 +143,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
-$title = ['alta'=>'Activar acceso a Honorarios','recuperar'=>'Recuperar contraseña','cambiar'=>'Cambiar contraseña','token'=>'Crear nueva contraseña'][$mode];
+$title = ['alta'=>'Activar acceso a Honorarios','recuperar'=>'Recuperar contraseña','cambiar'=>'Cambiar contraseña','token'=>$activation ? 'Completa tu registro' : 'Crear nueva contraseña'][$mode];
 ?>
 <!doctype html>
 <html lang="es">
@@ -104,7 +157,7 @@ body{margin:0;background:#f3f7fb;color:#17324a;font:16px system-ui}main{max-widt
 <h1><?=$esc($title)?></h1>
 <?php if ($error !== ''): ?><p role="alert"><?=$esc($error)?></p><?php endif; ?>
 <?php if ($message !== ''): ?><p role="status"><?=$esc($message)?></p><?php endif; ?>
-<?php if (!$completed): ?>
+<?php if (!$completed && ($mode !== 'token' || ($tokenAccount && (!$activation || $directions)))): ?>
 <form method="post">
 <input type="hidden" name="csrf" value="<?=$esc($_SESSION['honorario_account_csrf'])?>">
 <?php if (in_array($mode, ['alta','recuperar'], true)): ?>
@@ -114,6 +167,19 @@ body{margin:0;background:#f3f7fb;color:#17324a;font:16px system-ui}main{max-widt
 <label>Nombre completo<input name="name" maxlength="180" required></label>
 <label>Correo de activación y recuperación<input name="email" type="email" maxlength="180" required></label>
 <?php elseif (in_array($mode, ['cambiar','token'], true)): ?>
+<?php if ($activation): ?>
+<p><strong>RUN:</strong> <?=$esc($tokenAccount['run'])?><br><strong>Correo registrado:</strong> <?=$esc($tokenAccount['recovery_email'])?></p>
+<?php foreach ($activationFields as $key => [$label, $max, $type, $autocomplete]): ?>
+<label><?=$esc($label)?><input name="<?=$key?>" type="<?=$type?>" maxlength="<?=$max?>" autocomplete="<?=$autocomplete?>" required value="<?=$esc($_SERVER['REQUEST_METHOD'] === 'POST' ? $value($key) : (string)($tokenAccount[$key] ?? ($key === 'email' ? $tokenAccount['recovery_email'] : '')))?>"></label>
+<?php endforeach; ?>
+<label>Dirección de pertenencia
+<select name="direction_id" required>
+<option value="">Selecciona tu dirección</option>
+<?php foreach ($directions as $direction): ?>
+<option value="<?=(int)$direction['id']?>" <?=(int)$direction['id'] === (int)($_SERVER['REQUEST_METHOD'] === 'POST' ? $value('direction_id') : $tokenAccount['direction_id']) ? 'selected' : ''?>><?=$esc($direction['name'])?></option>
+<?php endforeach; ?>
+</select></label>
+<?php endif; ?>
 <?php if ($mode === 'cambiar'): ?><label>Contraseña actual<input type="password" name="current" autocomplete="current-password" required></label><?php endif; ?>
 <label>Nueva contraseña<input type="password" name="password" autocomplete="new-password" required></label>
 <label>Confirmar contraseña<input type="password" name="confirm" autocomplete="new-password" required></label>

@@ -5,7 +5,7 @@ $honorarioTopbarTitle = [
     'editar_convenio.php' => 'Editar convenio',
     'decretos.php' => 'Decretos',
     'perfil_direccion.php' => 'Mi perfil',
-    'informe_mensual.php' => 'Informe mensual',
+    'informe_mensual.php' => 'Informes',
 ][basename($_SERVER['SCRIPT_NAME'] ?? '')] ?? 'Honorarios';
 ?>
 <header class="honorario-topbar">

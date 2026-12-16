@@ -1962,7 +1962,7 @@ function statusBadge(string $s): string
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Informe mensual | Honorarios</title>
+    <title>Informes | Honorarios</title>
     <style>
         *, *::before, *::after { box-sizing: border-box; }
 
@@ -2943,7 +2943,7 @@ function statusBadge(string $s): string
 
                 <div class="page-header">
                     <div>
-                        <h1 class="page-title">Informe mensual</h1>
+                        <h1 class="page-title">Informes</h1>
                         <p class="page-subtitle">Registra y gestiona tus informes de actividades mensuales</p>
                     </div>
                     <div class="page-header-actions">
