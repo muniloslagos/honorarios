@@ -9,6 +9,7 @@ require_once __DIR__ . '/src/admin_navigation.php';
 header('Content-Type: text/html; charset=UTF-8');
 
 $authUser = requireRole(ROLE_ADMIN);
+$usersPage = ($_GET['vista'] ?? '') === 'usuarios';
 require_once __DIR__ . '/src/report_workflow_settings.php';
 require_once __DIR__ . '/src/boleta_template.php';
 $_SESSION['report_workflow_csrf'] ??= bin2hex(random_bytes(32));
@@ -50,6 +51,9 @@ $error = '';
 try {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $action = (string) ($_POST['action'] ?? '');
+        if (in_array($action, ['update_user', 'upload_signature', 'delete_signature'], true) !== $usersPage) {
+            throw new RuntimeException('Esta acción no corresponde a la sección abierta.');
+        }
         $userId = (int) ($_POST['user_id'] ?? 0);
 
         if ($action === 'save_boleta_template') {
@@ -257,17 +261,18 @@ foreach ($users as $row) {
     <aside class="sidebar">
         <h2 class="brand">Sistema Honorarios</h2>
         <div class="muted">Perfil administrador</div>
-        <?php renderAdminNavigation('users'); ?>
+        <?php renderAdminNavigation($usersPage ? 'users' : 'settings'); ?>
 
     </aside>
     <main class="content">
         <?php require __DIR__ . '/src/municipal_brand.php'; ?>
         <header class="top">
-            <div><h1>Panel de administración</h1><p class="muted">Gestiona usuarios, accesos y firmas del personal a honorarios.</p></div>
+            <div><h1><?= $usersPage ? 'Usuarios y permisos' : 'Configuración general' ?></h1><p class="muted"><?= $usersPage ? 'Gestiona usuarios, accesos y firmas del personal a honorarios.' : 'Configura el flujo de informes, la lectura de boletas y el correo del sistema.' ?></p></div>
             <div><strong><?php echo htmlspecialchars($adminName, ENT_QUOTES, 'UTF-8'); ?></strong><br><span class="muted"><?php echo htmlspecialchars($adminRun, ENT_QUOTES, 'UTF-8'); ?></span></div>
         </header>
         <?php if ($success !== ''): ?><div class="alert ok"><?php echo htmlspecialchars($success, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
         <?php if ($error !== ''): ?><div class="alert error"><?php echo htmlspecialchars($error, ENT_QUOTES, 'UTF-8'); ?></div><?php endif; ?>
+        <?php if (!$usersPage): ?>
         <section class="card" id="report-workflow" style="margin-bottom:20px">
             <form method="post" class="smtp-form">
                 <h2>Firma de informes</h2>
@@ -308,6 +313,8 @@ foreach ($users as $row) {
                 <div class="smtp-actions"><div style="min-width:280px"><label>Correo para prueba</label><input type="email" name="test_email" value="<?php echo htmlspecialchars((string) ($smtpSettings['from_email'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>" required></div><button class="btn light" type="submit">Enviar correo de prueba</button></div>
             </form>
         </section>
+        <?php else: ?>
+        <p><a class="btn" href="cuenta_honorarios.php?modo=alta">Activar acceso a Honorarios</a></p>
         <section class="stats">
             <div class="stat"><strong><?php echo $counts['total']; ?></strong><span>Usuarios registrados</span></div>
             <div class="stat"><strong><?php echo $counts['active']; ?></strong><span>Accesos habilitados</span></div>
@@ -364,6 +371,7 @@ foreach ($users as $row) {
                 </tbody>
             </table></div>
         </section>
+        <?php endif; ?>
     </main>
 </div>
 </body>

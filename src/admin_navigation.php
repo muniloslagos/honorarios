@@ -6,7 +6,8 @@ function renderAdminNavigation(string $active): void
     $organizationOpen = in_array($active, ['directions', 'directors'], true);
     ?>
     <nav class="menu admin-menu">
-        <a class="<?php echo $active === 'users' ? 'active' : ''; ?>" href="admin.php">Usuarios y permisos</a>
+        <a class="<?php echo $active === 'settings' ? 'active' : ''; ?>" href="admin.php">Configuración general</a>
+        <a class="<?php echo $active === 'users' ? 'active' : ''; ?>" href="admin.php?vista=usuarios">Usuarios y permisos</a>
         <details class="menu-group" <?php echo $organizationOpen ? 'open' : ''; ?>>
             <summary class="<?php echo $organizationOpen ? 'active' : ''; ?>">
                 <span>Organización</span><span class="menu-chevron" aria-hidden="true">⌄</span>
@@ -17,7 +18,6 @@ function renderAdminNavigation(string $active): void
             </div>
         </details>
         <a href="admin.php#report-workflow">Firma de informes</a>
-        <a href="cuenta_honorarios.php?modo=alta">Activar acceso a Honorarios</a>
         <a href="admin.php#boleta-template">Plantilla de boleta</a>
         <a class="<?php echo $active === 'smtp' ? 'active' : ''; ?>" href="admin.php#smtp">Configuración SMTP</a>
         <a href="logout.php">Cerrar sesión</a>
