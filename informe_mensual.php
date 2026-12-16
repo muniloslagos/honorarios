@@ -543,8 +543,10 @@ $agreementsStmt = $pdo->prepare("SELECT a.id, a.agreement_number, a.start_date, 
                                          FROM monthly_reports r
                                          WHERE r.agreement_id = a.id
                                            AND r.honorario_user_id = a.honorario_user_id
-                                           AND r.status = 'APROBADO'
-                                           AND r.installment_number IS NOT NULL) AS next_installment
+                                           AND r.installment_number IS NOT NULL) AS next_installment,
+                                        (SELECT MAX(r.report_year * 100 + r.report_month)
+                                         FROM monthly_reports r
+                                         WHERE r.agreement_id = a.id AND r.honorario_user_id = a.honorario_user_id) AS last_report_period
                                  FROM agreements a
                                  LEFT JOIN decrees d ON d.id = a.decree_id
                                  WHERE a.honorario_user_id = :uid
@@ -648,6 +650,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $startDate = trim((string) ($_POST['agreement_start_date'] ?? ''));
             $endDate = trim((string) ($_POST['agreement_end_date'] ?? ''));
             $installmentRaw = trim((string) ($_POST['installment_number'] ?? ''));
+            if ($installmentRaw !== '' && !preg_match('/^[0-9]{1,10}$/D', $installmentRaw)) {
+                throw new RuntimeException('Ingresa un número entero positivo para la cuota.');
+            }
             $installment = $installmentRaw !== '' ? (int) $installmentRaw : null;
             $installmentsTotalRaw = trim((string) ($_POST['installments_total_manual'] ?? ''));
             $installmentsTotalManual = $installmentsTotalRaw !== '' ? (int) $installmentsTotalRaw : null;
@@ -2242,6 +2247,11 @@ function statusBadge(string $s): string
         .pdf-document-nav-list button { width: 100%; min-width: 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
         .pdf-document-nav-list button[aria-current="true"] { background: #e2f2f5; border-color: #087286; color: #075665; }
         .pdf-document-nav-controls { display: flex; justify-content: center; gap: 6px; }
+        .report-label-with-help { display:flex; align-items:center; gap:6px; }
+        .report-field-help { position:relative; display:inline-flex; }
+        .report-field-help button { border:1px solid #b9d6e3; border-radius:50%; background:#edf7fa; color:#07586a; width:21px; height:21px; font-weight:750; cursor:help; }
+        .report-field-help [role="tooltip"] { display:none; position:absolute; left:0; top:100%; z-index:10; width:min(260px,58vw); padding:10px 12px; border-radius:8px; background:#17324a; color:white; font-size:.82rem; }
+        .report-field-help:hover [role="tooltip"], .report-field-help:focus-within [role="tooltip"] { display:block; }
         .pdf-document-downloads { display: grid; gap: 6px; margin-top: 16px; }
         .pdf-document-downloads:has(#downloadAllDocuments[hidden]) { display: none; }
         #downloadAllDocuments[hidden], #downloadAllDocumentsPdf[hidden] { display: none; }
@@ -2947,7 +2957,7 @@ function statusBadge(string $s): string
                         <p class="page-subtitle">Registra y gestiona tus informes de actividades mensuales</p>
                     </div>
                     <div class="page-header-actions">
-                        <button class="btn" type="button" id="openCreateChoiceBtn" aria-controls="createReportCard" aria-expanded="false">
+                        <button class="btn" type="button" id="openCreateChoiceBtn" aria-controls="createChoiceModal" aria-haspopup="dialog" aria-expanded="false">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14m-7-7l7 7 7-7"/></svg>
                             Crear informe
                         </button>
@@ -2998,8 +3008,9 @@ function statusBadge(string $s): string
                     <p class="form-section-title">Datos del periodo y prestador</p>
                     <div class="field-group field-group-4">
                         <div class="field">
-                            <label>Mes</label>
-                            <select name="report_month" required>
+                            <div class="report-label-with-help"><label for="createReportMonth">Mes</label>
+                            <span class="report-field-help"><button type="button" aria-label="Ayuda sobre el período" aria-describedby="report-period-help">?</button><span id="report-period-help" role="tooltip">Sugerimos el mes siguiente al último informe registrado para este convenio. Si aún no hay informes, sugerimos el mes de inicio del convenio. Puedes cambiar el mes y el año.</span></span>
+                            </div><select id="createReportMonth" name="report_month" aria-describedby="report-period-help" required>
                                 <?php for ($m = 1; $m <= 12; $m++): ?>
                                     <option value="<?php echo $m; ?>" <?php echo $m === (int) $createReportValue('report_month', date('n')) ? 'selected' : ''; ?>>
                                         <?php echo $monthNames[$m]; ?>
@@ -3051,6 +3062,7 @@ function statusBadge(string $s): string
                                         data-end="<?php echo htmlspecialchars((string) $a['end_date'], ENT_QUOTES, 'UTF-8'); ?>"
                                         data-installments="<?php echo htmlspecialchars((string) ($a['installments_total'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
                                         data-next-installment="<?php echo htmlspecialchars((string) ($a['next_installment'] ?? 1), ENT_QUOTES, 'UTF-8'); ?>"
+                                        data-last-report-period="<?php echo (int) ($a['last_report_period'] ?? 0); ?>"
                                     >
                                         <?php echo htmlspecialchars((string) $a['agreement_number'] . ' — ' . (string) $a['program_item'], ENT_QUOTES, 'UTF-8'); ?>
                                     </option>
@@ -3062,8 +3074,9 @@ function statusBadge(string $s): string
                             <input name="decree_number_text" id="decreeInput" placeholder="Ej: DEC-2026-101" value="<?php echo $createReportValue('decree_number_text'); ?>">
                         </div>
                         <div class="field">
-                            <label>N° cuota (si aplica)</label>
-                            <input type="number" min="1" name="installment_number" id="installmentInput" placeholder="Ej: 3" value="<?php echo $createReportValue('installment_number'); ?>">
+                            <div class="report-label-with-help"><label for="installmentInput">N.º de cuota</label>
+                            <span class="report-field-help"><button type="button" aria-label="Ayuda sobre la cuota" aria-describedby="report-installment-help">?</button><span id="report-installment-help" role="tooltip">Sugerimos la cuota siguiente a la mayor registrada para este convenio. Por ejemplo, si la última fue la 5, sugerimos la 6. Puedes cambiarla por un número entero válido para tu convenio.</span></span>
+                            </div><input type="number" min="1" step="1" inputmode="numeric" name="installment_number" id="installmentInput" aria-describedby="report-installment-help" placeholder="Ej.: 3" value="<?php echo $createReportValue('installment_number'); ?>">
                         </div>
                         <div class="field manual-create-boleta-field" style="display:none;">
                             <label>N° boleta</label>
@@ -3212,7 +3225,7 @@ function statusBadge(string $s): string
                             <div class="empty-agreements">No tienes convenios vigentes disponibles para crear un informe.</div>
                         <?php endif; ?>
                         <div class="modal-step-actions">
-                            <button class="btn btn-ghost" type="button" id="backToCreateTypeBtn">Volver atrás</button>
+                            <button class="btn btn-ghost" type="button" id="cancelAgreementChoiceBtn">Cancelar</button>
                         </div>
                     </div>
                 </div>
@@ -4112,7 +4125,7 @@ function statusBadge(string $s): string
         const openAgreementStepButton = document.querySelector('[data-open-agreement-step]');
         const createTypeStep = document.getElementById('createTypeStep');
         const createAgreementStep = document.getElementById('createAgreementStep');
-        const backToCreateTypeButton = document.getElementById('backToCreateTypeBtn');
+        const cancelAgreementChoiceButton = document.getElementById('cancelAgreementChoiceBtn');
         const agreementChoiceButtons = document.querySelectorAll('[data-select-agreement]');
         const createChoiceTitle = document.getElementById('createChoiceTitle');
         const createChoiceDescription = createChoiceTitle ? createChoiceTitle.nextElementSibling : null;
@@ -4143,21 +4156,33 @@ function statusBadge(string $s): string
         const reportsListCard = document.getElementById('reportsListCard');
         const reportActivitiesCard = document.getElementById('reportActivitiesCard');
 
-        function applyAgreementData() {
+        function applyAgreementData(useSuggestions = false) {
             const opt = agreementSelect.options[agreementSelect.selectedIndex];
             if (!opt || !opt.value) return;
-            if (opt.dataset.profession && professionInput) professionInput.value = opt.dataset.profession;
-
-            if (opt.dataset.program)      programInput.value = opt.dataset.program;
-            if (opt.dataset.decree)       decreeInput.value  = opt.dataset.decree;
-            if (opt.dataset.start)        startInput.value   = opt.dataset.start;
-            if (opt.dataset.end)          endInput.value     = opt.dataset.end;
+            if (useSuggestions) {
+                if (professionInput) professionInput.value = opt.dataset.profession || professionInput.defaultValue;
+                programInput.value = opt.dataset.program || '';
+                decreeInput.value = opt.dataset.decree || '';
+                startInput.value = opt.dataset.start || '';
+                endInput.value = opt.dataset.end || '';
+            }
             if (installmentInput) {
                 const installmentsTotal = Number(opt.dataset.installments || 0);
                 const nextInstallment = Number(opt.dataset.nextInstallment || 1);
                 if (installmentsTotal > 0) installmentInput.max = String(installmentsTotal);
                 else installmentInput.removeAttribute('max');
-                installmentInput.value = installmentsTotal > 0 && nextInstallment > installmentsTotal ? '' : String(nextInstallment);
+                if (useSuggestions) installmentInput.value = installmentsTotal > 0 && nextInstallment > installmentsTotal ? '' : String(nextInstallment);
+            }
+            if (useSuggestions) {
+                const last = Number(opt.dataset.lastReportPeriod);
+                const [startYear, startMonth] = (opt.dataset.start || '').split('-').map(Number);
+                const next = last ? new Date(Date.UTC(Math.floor(last / 100), last % 100, 1)) : new Date(Date.UTC(startYear, startMonth - 1, 1));
+                const month = document.getElementById('createReportMonth');
+                const year = month?.form?.elements.namedItem('report_year');
+                if (month && year && Number.isFinite(next.getTime())) {
+                    month.value = String(next.getUTCMonth() + 1);
+                    year.value = String(next.getUTCFullYear());
+                }
             }
         }
 
@@ -4224,7 +4249,10 @@ function statusBadge(string $s): string
 
         srcConvenio.addEventListener('change', toggleSource);
         srcManual.addEventListener('change', toggleSource);
-        agreementSelect.addEventListener('change', applyAgreementData);
+        agreementSelect.addEventListener('change', () => applyAgreementData(true));
+        installmentInput?.addEventListener('beforeinput', event => {
+            if (event.data && /[^0-9]/.test(event.data)) event.preventDefault();
+        });
         if (saveProfileRecords) {
             saveProfileRecords.addEventListener('change', toggleManualProfileFields);
         }
@@ -4919,7 +4947,7 @@ function statusBadge(string $s): string
                 if (!createChoiceModal) {
                     return;
                 }
-                showCreateTypeStep();
+                showAgreementStep();
                 createChoiceModal.style.display = 'flex';
                 createChoiceModal.setAttribute('aria-hidden', 'false');
                 openCreateChoiceBtn.setAttribute('aria-expanded', 'true');
@@ -4944,8 +4972,8 @@ function statusBadge(string $s): string
             const showAgreementStep = function () {
                 if (createTypeStep) createTypeStep.hidden = true;
                 if (createAgreementStep) createAgreementStep.hidden = false;
-                if (createChoiceTitle) createChoiceTitle.textContent = '¿Qué convenio deseas seleccionar?';
-                if (createChoiceDescription) createChoiceDescription.textContent = 'Se muestran únicamente tus convenios vigentes.';
+                if (createChoiceTitle) createChoiceTitle.textContent = 'Selecciona un convenio';
+                if (createChoiceDescription) createChoiceDescription.textContent = '¿Para qué convenio quieres crear el informe mensual de actividades? Al seleccionarlo, completaremos sus datos en la etapa 1.';
             };
 
             if (!openCreateChoiceBtn || !createChoiceModal || !createCard) {
@@ -4978,8 +5006,8 @@ function statusBadge(string $s): string
 
             openCreateChoiceBtn.addEventListener('click', function (event) {
                 event.preventDefault();
-                chooseSource('CONVENIO');
-                agreementSelect?.focus();
+                openModal();
+                (agreementChoiceButtons[0] || closeCreateChoiceModal)?.focus();
             });
 
             if (cancelButton) {
@@ -5003,8 +5031,11 @@ function statusBadge(string $s): string
                 openAgreementStepButton.addEventListener('click', showAgreementStep);
             }
 
-            if (backToCreateTypeButton) {
-                backToCreateTypeButton.addEventListener('click', showCreateTypeStep);
+            if (cancelAgreementChoiceButton) {
+                cancelAgreementChoiceButton.addEventListener('click', () => {
+                    closeModal();
+                    openCreateChoiceBtn.focus();
+                });
             }
 
             agreementChoiceButtons.forEach(function (button) {
@@ -5012,9 +5043,10 @@ function statusBadge(string $s): string
                     const agreementId = button.dataset.selectAgreement || '';
                     if (agreementSelect) {
                         agreementSelect.value = agreementId;
-                        applyAgreementData();
+                        applyAgreementData(true);
                     }
                     chooseSource('CONVENIO');
+                    document.getElementById('createReportMonth')?.focus();
                 });
             });
 
