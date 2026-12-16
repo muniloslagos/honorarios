@@ -279,7 +279,7 @@ function convenioPdfDrawActivitiesHeader(float $top): array
 
 function convenioPdfNewContinuationPage(): array
 {
-    return convenioPdfDrawActivitiesHeader(817.0);
+    return ['', 817.0];
 }
 
 function convenioPdfBuildDocument(array $pageStreams, ?array $headerImage): string

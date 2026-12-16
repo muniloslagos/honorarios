@@ -83,9 +83,18 @@ try {
 }
 
 $directions = $pdo->query("SELECT d.*,
-    (SELECT COUNT(*) FROM system_users u WHERE u.direction_id=d.id) AS users_count,
-    (SELECT COUNT(*) FROM director_directions dd WHERE dd.direction_id=d.id) AS directors_count
+    (SELECT COUNT(*) FROM system_users u WHERE u.direction_id=d.id) AS users_count
     FROM directions d ORDER BY d.name")->fetchAll();
+$directorsByDirection = [];
+$assignments = $pdo->query("SELECT dd.direction_id,dd.assignment_type,u.full_name,
+        (dp.is_active=1 AND u.is_active=1) AS is_active
+    FROM director_directions dd
+    JOIN director_profiles dp ON dp.id=dd.director_profile_id
+    JOIN system_users u ON u.id=dp.system_user_id
+    ORDER BY dd.direction_id,dd.administrative_order,u.full_name")->fetchAll();
+foreach ($assignments as $assignment) {
+    $directorsByDirection[(int) $assignment['direction_id']][$assignment['assignment_type']][] = $assignment;
+}
 $editId = (int) ($_GET['edit'] ?? 0);
 $showForm = ($success === '') && (isset($_GET['new']) || $editId > 0 || $error !== '');
 $editing = null;
@@ -119,5 +128,31 @@ if ($showForm) {
 <header class="top"><div><h1>Direcciones</h1><p class="muted">Administra las direcciones que recibirán documentos.</p></div><?php if(!$showForm):?><a class="btn" href="?new=1">Agregar dirección</a><?php endif;?></header>
 <?php if($success):?><div class="alert ok"><?=htmlspecialchars($success)?></div><?php endif;?><?php if($error):?><div class="alert err"><?=htmlspecialchars($error)?></div><?php endif;?>
 <?php if($showForm):?><section class="card"><div class="card-head"><strong><?=$editing?'Editar dirección':'Agregar dirección'?></strong></div><form method="post" class="form"><input type="hidden" name="action" value="save"><input type="hidden" name="csrf" value="<?=htmlspecialchars($_SESSION['direction_edit_csrf'])?>"><input type="hidden" name="direction_id" value="<?=(int)($editing['id']??0)?>"><div><label>Nombre de la dirección o departamento</label><input name="name" value="<?=htmlspecialchars((string)($editing['name']??''))?>" required autofocus></div><div><label>Tipo de buzón</label><select name="mailbox_type"><option value="DIRECCION" <?=($editing['mailbox_type']??'DIRECCION')==='DIRECCION'?'selected':''?>>Dirección</option><option value="DEPARTAMENTO" <?=($editing['mailbox_type']??'DIRECCION')==='DEPARTAMENTO'?'selected':''?>>Departamento</option></select></div><div style="grid-column:1/-1"><label for="sgd_destination">Buzón y tipo documental del SGD</label><?php if ($catalogError !== ''): ?><p role="status"><?=htmlspecialchars($catalogError)?></p><?php else: ?><select id="sgd_destination" name="sgd_destination"><option value="">Sin destino asignado</option><?php foreach ($catalog as $item): $key=$item['id_buzon'].':'.$item['id_tipo_documento']; ?><option value="<?=htmlspecialchars($key)?>" <?=$key === $savedDestination ? 'selected' : ''?>><?=htmlspecialchars($item['buzon'].' — '.$item['tipo_documento'])?></option><?php endforeach; ?></select><?php endif; ?></div><div><label class="switch"><input type="checkbox" name="is_active" <?=!$editing||(int)$editing['is_active']===1?'checked':''?>>Habilitada</label><div class="actions"><button class="btn">Guardar</button><a class="btn light" href="admin_direcciones.php">Cancelar</a></div></div></form><?php if($editing):?><form method="post" style="padding:0 20px 20px" onsubmit="return confirm('¿Eliminar esta dirección?')"><input type="hidden" name="action" value="delete"><input type="hidden" name="direction_id" value="<?=$editing['id']?>"><button class="btn danger">Eliminar dirección</button></form><?php endif;?></section><?php endif;?>
-<section class="card"><div class="card-head"><strong>Direcciones registradas</strong></div><div class="table-wrap"><table><thead><tr><th>Dirección</th><th>Tipo</th><th>Estado</th><th>Usuarios</th><th>Directores</th><th></th></tr></thead><tbody><?php foreach($directions as $d):?><tr><td><strong><?=htmlspecialchars($d['name'])?></strong></td><td><?=($d['mailbox_type']??'DIRECCION')==='DEPARTAMENTO'?'Departamento':'Dirección'?></td><td><span class="status <?=$d['is_active']?'':'off'?>"><?=$d['is_active']?'Habilitada':'Deshabilitada'?></span></td><td><?=$d['users_count']?></td><td><?=$d['directors_count']?></td><td><a class="btn light icon-btn" href="?edit=<?=$d['id']?>" title="Editar dirección" aria-label="Editar dirección">✎</a></td></tr><?php endforeach;?><?php if(!$directions):?><tr><td colspan="6" class="muted">No hay direcciones registradas.</td></tr><?php endif;?></tbody></table></div></section>
+<section class="card">
+    <div class="card-head"><strong>Direcciones registradas</strong></div>
+    <div class="table-wrap"><table>
+        <thead><tr><th>Dirección</th><th>Tipo</th><th>Estado</th><th>Usuarios</th><th>Titulares</th><th>Subrogantes</th><th></th></tr></thead>
+        <tbody>
+        <?php foreach ($directions as $d): ?>
+            <tr>
+                <td><strong><?=htmlspecialchars($d['name'])?></strong></td>
+                <td><?=($d['mailbox_type'] ?? 'DIRECCION') === 'DEPARTAMENTO' ? 'Departamento' : 'Dirección'?></td>
+                <td><span class="status <?=$d['is_active'] ? '' : 'off'?>"><?=$d['is_active'] ? 'Habilitada' : 'Deshabilitada'?></span></td>
+                <td><?=(int) $d['users_count']?></td>
+                <?php foreach (['PRINCIPAL' => 'Sin titular', 'SUBROGANTE' => 'Sin subrogantes'] as $type => $empty): ?>
+                    <td>
+                        <?php $assigned = $directorsByDirection[(int) $d['id']][$type] ?? []; ?>
+                        <?php if (!$assigned): ?><span class="muted"><?=$empty?></span><?php endif; ?>
+                        <?php foreach ($assigned as $director): ?>
+                            <div><?=htmlspecialchars($director['full_name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')?><?php if (!$director['is_active']): ?> <span class="status off">Deshabilitado</span><?php endif; ?></div>
+                        <?php endforeach; ?>
+                    </td>
+                <?php endforeach; ?>
+                <td><a class="btn light icon-btn" href="?edit=<?=(int) $d['id']?>" title="Editar dirección" aria-label="Editar dirección">✎</a></td>
+            </tr>
+        <?php endforeach; ?>
+        <?php if (!$directions): ?><tr><td colspan="7" class="muted">No hay direcciones registradas.</td></tr><?php endif; ?>
+        </tbody>
+    </table></div>
+</section>
 </main></div></body></html>

@@ -152,6 +152,18 @@ $title = ['alta'=>'Activar acceso a Honorarios','recuperar'=>'Recuperar contrase
 <title><?=$esc($title)?></title>
 <style>
 body{margin:0;background:#f3f7fb;color:#17324a;font:16px system-ui}main{max-width:520px;margin:36px auto;padding:24px;background:#fff;border:1px solid #dce8f3;border-radius:16px}form{display:grid;gap:12px}label{display:grid;gap:5px;font-weight:600}input,button{font:inherit;padding:10px;border:1px solid #b8cddd;border-radius:8px;min-width:0}button{background:#086779;color:#fff;cursor:pointer}[role=alert]{color:#8c2420}
+form select {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 43px;
+    font: inherit;
+    padding: 10px;
+    border: 1px solid #b8cddd;
+    border-radius: 8px;
+    background: #fff;
+    color: inherit;
+}
 </style>
 <main>
 <h1><?=$esc($title)?></h1>
