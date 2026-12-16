@@ -619,6 +619,11 @@ if (count($agreements) > 0) {
             gap: 6px;
         }
 
+        .field-label-help { display:flex; align-items:center; gap:6px; }
+        .field-help { position:relative; display:inline-flex; }
+        .field-help-button { width:21px; height:21px; border:1px solid #b9d6e3; border-radius:50%; background:#edf7fa; color:#07586a; font-weight:750; cursor:help; }
+        .field-help-tip { display:none; position:absolute; left:0; top:100%; z-index:10; width:min(280px,65vw); padding:10px 12px; border-radius:8px; background:#17324a; color:#fff; font-size:.82rem; }
+        .field-help:hover .field-help-tip, .field-help:focus-within .field-help-tip { display:block; }
         .field label {
             font-size: .76rem;
             letter-spacing: .06em;
@@ -956,8 +961,14 @@ if (count($agreements) > 0) {
 
                     <div class="grid">
                         <div class="field">
-                            <label>Nombre Convenio</label>
-                            <input name="agreement_number" required>
+                            <div class="field-label-help">
+                                <label for="agreement-name">Nombre del convenio</label>
+                                <span class="field-help">
+                                    <button class="field-help-button" type="button" aria-label="Ayuda sobre el nombre del convenio" aria-describedby="agreement-name-help">?</button>
+                                    <span class="field-help-tip" id="agreement-name-help" role="tooltip">Escribe un nombre que identifique el período del convenio. Por ejemplo: «Convenio 2026», «Convenio primer semestre 2026», «Convenio primer trimestre 2026» o «Convenio de enero a abril de 2026».</span>
+                                </span>
+                            </div>
+                            <input id="agreement-name" name="agreement_number" aria-describedby="agreement-name-help" required>
                         </div>
                         <div class="field">
                             <label>Fecha convenio</label>
