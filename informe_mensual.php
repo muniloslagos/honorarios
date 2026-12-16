@@ -633,7 +633,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $supervisionUnit = $configuredDirectionName;
             $saveProfileRecords = isset($_POST['save_profile_records']);
 
-            $sourceType = (string) ($_POST['source_type'] ?? 'CONVENIO');
+            $sourceType = 'CONVENIO';
             if ($sourceType !== 'MANUAL' && $sourceType !== 'CONVENIO') {
                 $sourceType = 'CONVENIO';
             }
@@ -2947,7 +2947,7 @@ function statusBadge(string $s): string
                         <p class="page-subtitle">Registra y gestiona tus informes de actividades mensuales</p>
                     </div>
                     <div class="page-header-actions">
-                        <button class="btn" type="button" id="openCreateChoiceBtn" aria-controls="createChoiceModal" aria-expanded="false">
+                        <button class="btn" type="button" id="openCreateChoiceBtn" aria-controls="createReportCard" aria-expanded="false">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14m-7-7l7 7 7-7"/></svg>
                             Crear informe
                         </button>
@@ -3027,8 +3027,7 @@ function statusBadge(string $s): string
 
                     <p class="form-section-title">Origen del informe</p>
                     <div class="field-group field-group-4">
-                        <div class="field">
-                            <label>Tipo de origen</label>
+                        <div class="field" style="display:none">
                             <div class="source-toggle">
                                 <input type="radio" name="source_type" id="srcConvenio" value="CONVENIO" <?php echo $selectedCreateSource === 'CONVENIO' ? 'checked' : ''; ?>>
                                 <label for="srcConvenio">Convenio</label>
@@ -4932,7 +4931,7 @@ function statusBadge(string $s): string
                 }
                 createChoiceModal.style.display = 'none';
                 createChoiceModal.setAttribute('aria-hidden', 'true');
-                openCreateChoiceBtn.setAttribute('aria-expanded', 'false');
+                openCreateChoiceBtn.setAttribute('aria-expanded', String(createCard.classList.contains('is-visible')));
             };
 
             const showCreateTypeStep = function () {
@@ -4955,6 +4954,7 @@ function statusBadge(string $s): string
 
             const setVisible = function (visible) {
                 createCard.classList.toggle('is-visible', visible);
+                openCreateChoiceBtn.setAttribute('aria-expanded', String(visible));
                 createCard.style.display = visible ? 'block' : 'none';
                 if (reportsListCard) reportsListCard.style.display = visible ? 'none' : '';
                 if (reportActivitiesCard) reportActivitiesCard.style.display = visible ? 'none' : '';
@@ -4973,12 +4973,13 @@ function statusBadge(string $s): string
             };
 
             if (createCard.classList.contains('is-visible')) {
-                openCreateChoiceBtn.setAttribute('aria-expanded', 'false');
+                openCreateChoiceBtn.setAttribute('aria-expanded', 'true');
             }
 
             openCreateChoiceBtn.addEventListener('click', function (event) {
                 event.preventDefault();
-                openModal();
+                chooseSource('CONVENIO');
+                agreementSelect?.focus();
             });
 
             if (cancelButton) {
@@ -5032,7 +5033,7 @@ function statusBadge(string $s): string
             });
 
             if (openCreateChoiceBtn) {
-                openCreateChoiceBtn.setAttribute('aria-expanded', 'false');
+                openCreateChoiceBtn.setAttribute('aria-expanded', String(createCard.classList.contains('is-visible')));
             }
 
             const manualRowsWrap = document.getElementById('manualFunctionsActivitiesRows');
