@@ -279,10 +279,7 @@ function convenioPdfDrawActivitiesHeader(float $top): array
 
 function convenioPdfNewContinuationPage(): array
 {
-    $title = 'INFORME DE LAS FUNCIONES DESARROLLADAS SEGÚN CONVENIO PRESTACIÓN DE SERVICIOS';
-    $stream = convenioPdfCenteredText($title, 595.0 / 2, 811.0, 9.5, 'F1');
-    [$header, $bottom] = convenioPdfDrawActivitiesHeader(791.0);
-    return [$stream . $header, $bottom];
+    return convenioPdfDrawActivitiesHeader(817.0);
 }
 
 function convenioPdfBuildDocument(array $pageStreams, ?array $headerImage): string
@@ -351,7 +348,7 @@ function buildConvenioReportPdf(array $report, array $activities): string
     $fontSize = 8.8;
     $lineHeight = 11.2;
     $minimumRowHeight = 70.0;
-    $bottomLimit = 205.0;
+    $bottomLimit = 102.5;
 
     foreach ($activities as $activity) {
         $functionText = trim((string) ($activity['function_title'] ?? ''));
