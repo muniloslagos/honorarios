@@ -178,6 +178,16 @@ function prepareConvenioReportPdf(PDO $pdo, int $reportId, int $honorarioUserId)
 
     return ['file_id' => $fileId, 'name' => $name];
 }
+function paymentCertificateSigners(PDO $pdo, int $directionId, string $assignmentType): array
+{
+    $stmt = $pdo->prepare("SELECT p.id,u.full_name FROM director_directions dd
+        JOIN director_profiles p ON p.id=dd.director_profile_id AND p.is_active=1
+        JOIN system_users u ON u.id=p.system_user_id AND u.is_active=1 AND u.role='DIRECTOR'
+        WHERE dd.direction_id=? AND dd.assignment_type=? ORDER BY dd.administrative_order,u.full_name,p.id");
+    $stmt->execute([$directionId, $assignmentType]);
+    return $stmt->fetchAll();
+}
+
 if (($_GET['action'] ?? '') === 'preview_payment_certificate' && $selectedReportId > 0) {
     $dateIssue = savedReportPeriodDateIssue($pdo, $selectedReportId, (int) $dbUser['id']);
     if ($dateIssue !== '') { http_response_code(422); header('Content-Type: text/plain; charset=UTF-8'); exit($dateIssue); }
@@ -196,17 +206,18 @@ if (($_GET['action'] ?? '') === 'preview_payment_certificate' && $selectedReport
     $unit = preg_replace('/^(Dirección|Departamento)\s+(de\s+)?/iu', '', $unit) ?? $unit;
     if ($unit !== '') $directorRole .= ' de ' . $unit;
     if (!$reportSgdEnabled) {
-        $directorStmt = $pdo->prepare("SELECT u.full_name FROM director_directions dd
-            JOIN director_profiles p ON p.id=dd.director_profile_id AND p.is_active=1
-            JOIN system_users u ON u.id=p.system_user_id AND u.is_active=1 AND u.role='DIRECTOR'
-            WHERE dd.direction_id=? AND dd.assignment_type='PRINCIPAL' LIMIT 2");
-        $directorStmt->execute([(int) ($paymentReport['direction_id'] ?: $configuredDirectionId)]);
-        $directors = $directorStmt->fetchAll(PDO::FETCH_COLUMN);
+        $substituteId = filter_var($_GET['certificate_substitute'] ?? '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+        if ($substituteId === false) { http_response_code(422); exit('Selección de firmante no válida.'); }
+        $directors = paymentCertificateSigners($pdo, (int) ($paymentReport['direction_id'] ?: $configuredDirectionId), $substituteId ? 'SUBROGANTE' : 'PRINCIPAL');
+        if ($substituteId) {
+            $directors = array_values(array_filter($directors, static fn(array $person): bool => (int) $person['id'] === $substituteId));
+            $directorRole .= ' (subrogante)';
+        }
         if (count($directors) !== 1) {
             http_response_code(422);
-            exit('Para imprimir el certificado, el administrador debe configurar un único director titular habilitado para esta dirección.');
+            exit($substituteId ? 'El subrogante seleccionado no está habilitado para esta unidad.' : 'Selecciona un subrogante habilitado o pide a Administración que configure un único titular para esta unidad.');
         }
-        $directorName = (string) $directors[0];
+        $directorName = (string) $directors[0]['full_name'];
     }
     $certificatePdf = buildPaymentCertificatePreview($paymentReport, $directorName, $directorRole);
     header('Content-Type: application/pdf');
@@ -1757,6 +1768,7 @@ $reportsStmt = $pdo->prepare('SELECT
     r.submitted_at,
     r.created_at,
     r.agreement_id,
+    r.direction_id,
     r.provider_name,
     r.profession_experience,
     r.supervision_unit,
@@ -3277,6 +3289,8 @@ function statusBadge(string $s): string
         ): ?>
         <?php
             $selectedReport = $reportsById[$selectedReportId];
+            $certificateSubstitutes = !$reportSgdEnabled && $wizardStep >= 3
+                ? paymentCertificateSigners($pdo, (int) (($selectedReport['direction_id'] ?? 0) ?: $configuredDirectionId), 'SUBROGANTE') : [];
             $selectedIsConvenio = (string) ($selectedReport['source_type'] ?? '') === 'CONVENIO';
             $selectedAnnexes = [];
             if ($selectedIsConvenio) {
@@ -3339,6 +3353,18 @@ function statusBadge(string $s): string
                     </a>
                 </div>
 
+                <?php if ($certificateSubstitutes): ?>
+                    <div class="field" style="max-width:420px;margin-bottom:16px">
+                        <label for="certificateSubstitute">Firmante del certificado de pago</label>
+                        <select id="certificateSubstitute" data-report-id="<?=(int) $selectedReportId?>">
+                            <option value="">Titular de la unidad</option>
+                            <?php foreach ($certificateSubstitutes as $person): ?>
+                                <option value="<?=(int) $person['id']?>"><?=htmlspecialchars($person['full_name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')?> · Subrogante</option>
+                            <?php endforeach; ?>
+                        </select>
+                        <small>Esta selección se usa en la vista previa y en el expediente para imprimir.</small>
+                    </div>
+                <?php endif; ?>
                 <?php if ($wizardStep === 2): ?>
                 <div class="wizard-summary wizard-summary-context">
                     <div class="wizard-summary-item"><span>Periodo</span><strong><?php echo htmlspecialchars(($monthNames[(int) $selectedReport['report_month']] ?? '') . ' de ' . (string) $selectedReport['report_year'], ENT_QUOTES, 'UTF-8'); ?></strong></div>
@@ -4363,12 +4389,30 @@ function statusBadge(string $s): string
             let billPreviewUrl = '';
             let printPackageUrl = '';
             const printPackageDownload = document.getElementById('downloadPrintPackage');
+            const certificateSubstitute = document.getElementById('certificateSubstitute');
+            if (certificateSubstitute) {
+                const key = 'honorarios:certificate-substitute:' + certificateSubstitute.dataset.reportId;
+                try {
+                    const saved = sessionStorage.getItem(key);
+                    if (Array.from(certificateSubstitute.options).some(option => option.value === saved)) certificateSubstitute.value = saved;
+                } catch {}
+                certificateSubstitute.addEventListener('change', () => {
+                    try { sessionStorage.setItem(key, certificateSubstitute.value); } catch {}
+                });
+            }
+            const withCertificateSigner = (url) => {
+                if (!certificateSubstitute?.value || !url) return url;
+                const target = new URL(url, window.location.href);
+                if (target.searchParams.get('action') !== 'preview_payment_certificate') return url;
+                target.searchParams.set('certificate_substitute', certificateSubstitute.value);
+                return target.href;
+            };
 
             const selectReviewDocument = function (index) {
                 const source = activePreviewDocuments[index];
                 if (!source) return;
                 reviewDocumentIndex = index;
-                pdfPreviewFrame.src = source.url;
+                pdfPreviewFrame.src = withCertificateSigner(source.url);
                 pdfTitle.textContent = source.title;
                 pdfPreviewFrame.title = 'Vista previa: ' + source.title;
                 Array.from(pdfDocumentNavList.children).forEach((item, itemIndex) => {
@@ -4593,7 +4637,7 @@ function statusBadge(string $s): string
                     const documents = JSON.parse(printPackageButton.dataset.documents);
                     const bytes = await mergePrintDocuments(documents, filename, window.PDFLib, async ({name, url}) => {
                         status.textContent = 'Preparando: ' + name + '…';
-                        const response = await fetch(url, {cache: 'no-store'});
+                        const response = await fetch(withCertificateSigner(url), {cache: 'no-store'});
                         if (!response.ok || !response.headers.get('Content-Type')?.includes('application/pdf')) {
                             const detail = response.status === 422 ? (await response.text()).slice(0, 400) : '';
                             throw new Error('No se pudo abrir: ' + name + '.' + (detail ? ' ' + detail : ' Revisa que el PDF esté disponible.'));
