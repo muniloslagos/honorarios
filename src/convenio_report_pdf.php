@@ -111,6 +111,31 @@ function convenioPdfText(string $text, float $x, float $y, float $size = 9.0, st
     );
 }
 
+function convenioPdfJustifiedText(string $text, float $x, float $y, float $size, float $width): string
+{
+    $spaces = substr_count($text, ' ');
+    if ($spaces === 0) return convenioPdfText($text, $x, $y, $size);
+
+    // Standard Helvetica advances in thousandths of an em (ASCII 32–126).
+    static $advances = [
+        278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,
+        556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,
+        667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,
+        278,278,278,469,556,333,
+        556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,
+        334,260,334,584,
+    ];
+    $plain = strtr($text, ['á'=>'a','é'=>'e','í'=>'i','ó'=>'o','ú'=>'u','ü'=>'u','ñ'=>'n',
+        'Á'=>'A','É'=>'E','Í'=>'I','Ó'=>'O','Ú'=>'U','Ü'=>'U','Ñ'=>'N']);
+    $units = 0;
+    foreach (preg_split('//u', $plain, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $character) {
+        $units += $advances[ord($character) - 32] ?? (['º'=>365,'°'=>400,'ª'=>370][$character] ?? 556);
+    }
+    $spacing = max(0.0, ($width - $units * $size / 1000) / $spaces);
+    return sprintf("BT /F1 %.2F Tf %.4F Tw 1 0 0 1 %.2F %.2F Tm (%s) Tj 0 Tw ET\n",
+        $size, $spacing, $x, $y, convenioPdfEscape($text));
+}
+
 function convenioPdfLine(float $x1, float $y1, float $x2, float $y2, float $width = 0.45): string
 {
     return sprintf("%.2F w %.2F %.2F m %.2F %.2F l S\n", $width, $x1, $y1, $x2, $y2);
@@ -428,13 +453,16 @@ function buildPaymentCertificatePreview(array $report, string $directorName, str
     $pageStreams = [];
     $y = $titleY - 76;
     foreach ($paragraphs as $paragraph) {
-        foreach (convenioPdfWrapText($paragraph, 465, 11) as $line) {
+        $lines = convenioPdfWrapText($paragraph, 465, 11);
+        foreach ($lines as $index => $line) {
             if ($y < 130) {
                 $pageStreams[] = $stream;
                 $stream = '';
                 $y = 770;
             }
-            $stream .= convenioPdfText($line, 65, $y, 11);
+            $stream .= $index < count($lines) - 1
+                ? convenioPdfJustifiedText($line, 65, $y, 11, 465)
+                : convenioPdfText($line, 65, $y, 11);
             $y -= 17;
         }
         $y -= 14;
