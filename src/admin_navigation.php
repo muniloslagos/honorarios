@@ -8,6 +8,7 @@ function renderAdminNavigation(string $active): void
     <nav class="menu admin-menu">
         <a class="<?php echo $active === 'settings' ? 'active' : ''; ?>" href="admin.php">Configuración general</a>
         <a class="<?php echo $active === 'users' ? 'active' : ''; ?>" href="admin.php?vista=usuarios">Usuarios y permisos</a>
+        <a class="<?php echo $active === 'tracking' ? 'active' : ''; ?>" href="admin_seguimiento.php">Seguimiento de Honorarios</a>
         <a class="<?php echo $active === 'messages' ? 'active' : ''; ?>" href="admin_mensajes.php">Mensajes</a>
         <details class="menu-group" <?php echo $organizationOpen ? 'open' : ''; ?>>
             <summary class="<?php echo $organizationOpen ? 'active' : ''; ?>">
