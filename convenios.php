@@ -129,6 +129,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $installments = ((int) substr($endDate, 0, 4) - (int) substr($startDate, 0, 4)) * 12
                 + (int) substr($endDate, 5, 2) - (int) substr($startDate, 5, 2) + 1;
+            $installmentsRaw = $_POST['installments_total'] ?? '';
+            if ($installmentsRaw !== '') {
+                $override = filter_var($installmentsRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+                if ($override === false) throw new RuntimeException('Ingresa un número entero positivo de cuotas o pagos.');
+                $installments = $override;
+            }
             $status = resolveAgreementStatus($startDate, $endDate);
 
             $agreementPdf = uploadPdf($_FILES['agreement_pdf'] ?? [], 'agreements/' . $dbUser['run']);
@@ -1006,8 +1012,14 @@ if (count($agreements) > 0) {
                         </div>
 
                         <div class="field">
-                            <label for="agreementInstallments">Cuotas (automático)</label>
-                            <input type="number" id="agreementInstallments" placeholder="Según vigencia" readonly>
+                            <div class="field-label-help">
+                                <label for="agreementInstallments">Número de cuotas o pagos</label>
+                                <span class="field-help">
+                                    <button class="field-help-button" type="button" aria-label="Ayuda sobre el número de cuotas o pagos" aria-describedby="agreement-installments-help">?</button>
+                                    <span class="field-help-tip" id="agreement-installments-help" role="tooltip">El sistema sugiere una cuota por cada mes de vigencia. Si tu convenio establece otra forma de pago, por ejemplo, contra la entrega de servicios o el cumplimiento de actividades, ajusta este número al total de pagos pactados. Si contempla un solo pago, ingresa 1.</span>
+                                </span>
+                            </div>
+                            <input type="number" id="agreementInstallments" name="installments_total" min="1" max="2147483647" step="1" inputmode="numeric" aria-describedby="agreement-installments-help" placeholder="Según vigencia" value="<?=htmlspecialchars($showCreateAgreementForm && is_string($_POST['installments_total'] ?? null) ? $_POST['installments_total'] : '', ENT_QUOTES, 'UTF-8')?>">
                         </div>
                         <div class="field">
                             <div class="field-label-help">
@@ -1260,11 +1272,16 @@ if (count($agreements) > 0) {
         const agreementInstallments = document.getElementById('agreementInstallments');
 
         if (validityStart && validityEnd && agreementInstallments) {
+            let installmentsEdited = agreementInstallments.value !== '';
+            agreementInstallments.addEventListener('input', () => {
+                installmentsEdited = agreementInstallments.value !== '' || agreementInstallments.validity.badInput;
+            });
             const updateInstallments = () => {
                 const start = validityStart.value;
                 const end = validityEnd.value;
                 const reversed = Boolean(start && end && validityEnd.valueAsNumber < validityStart.valueAsNumber);
                 validityEnd.setCustomValidity(reversed ? 'La fecha de fin de vigencia no puede ser anterior a la de inicio.' : '');
+                if (installmentsEdited) return;
                 if (!start || !end || reversed) {
                     agreementInstallments.value = '';
                     return;
