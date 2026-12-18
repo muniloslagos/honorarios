@@ -580,7 +580,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array((string) ($_POST['action']
     }
 }
 $agreementsStmt = $pdo->prepare("SELECT a.id, a.agreement_number, a.start_date, a.end_date, a.program_item, a.installments_total,
-                                        a.profession_experience, a.supervision_unit, d.decree_number, a.pdf_path, d.pdf_path AS decree_pdf_path,
+                                        a.profession_experience, a.supervision_unit, d.id AS linked_decree_id, d.decree_number, a.pdf_path, d.pdf_path AS decree_pdf_path,
                                         (SELECT COALESCE(MAX(r.installment_number), 0) + 1
                                          FROM monthly_reports r
                                          WHERE r.agreement_id = a.id
@@ -590,7 +590,7 @@ $agreementsStmt = $pdo->prepare("SELECT a.id, a.agreement_number, a.start_date, 
                                          FROM monthly_reports r
                                          WHERE r.agreement_id = a.id AND r.honorario_user_id = a.honorario_user_id) AS last_report_period
                                  FROM agreements a
-                                 LEFT JOIN decrees d ON d.id = a.decree_id
+                                 LEFT JOIN decrees d ON d.id = a.decree_id AND d.honorario_user_id = a.honorario_user_id
                                  WHERE a.honorario_user_id = :uid
                                  ORDER BY a.start_date DESC");
 $agreementsStmt->execute(['uid' => $dbUser['id']]);
@@ -733,15 +733,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new RuntimeException('No se encontró el convenio seleccionado.');
                 }
 
-                $agreementFetch = $pdo->prepare('SELECT a.id, a.agreement_number, a.agreement_date, a.start_date, a.end_date, a.installments_total, a.program_item, a.profession_experience, a.supervision_unit, d.decree_number, d.decree_date
+                $agreementFetch = $pdo->prepare('SELECT a.id, a.agreement_number, a.agreement_date, a.start_date, a.end_date, a.installments_total, a.program_item, a.profession_experience, a.supervision_unit, d.id AS linked_decree_id, d.decree_number, d.decree_date
                                                  FROM agreements a
-                                                 LEFT JOIN decrees d ON d.id = a.decree_id
+                                                 LEFT JOIN decrees d ON d.id = a.decree_id AND d.honorario_user_id = a.honorario_user_id
                                                  WHERE a.id = :id AND a.honorario_user_id = :uid LIMIT 1');
                 $agreementFetch->execute(['id' => $agreementId, 'uid' => $dbUser['id']]);
                 $agreementRow = $agreementFetch->fetch();
 
                 if ($agreementRow === false) {
                     throw new RuntimeException('No se encontro el convenio seleccionado.');
+                }
+                if (empty($agreementRow['linked_decree_id'])) {
+                    throw new RuntimeException('El convenio no tiene decreto aprobatorio vinculado. Revísalo en Mis convenios antes de crear un informe.');
                 }
                 $agreementStartDate = (string) ($agreementRow['start_date'] ?? '');
                 $agreementEndDate = (string) ($agreementRow['end_date'] ?? '');
@@ -2410,7 +2413,8 @@ function statusBadge(string $s): string
             cursor: pointer;
             transition: border-color .12s ease, box-shadow .12s ease, transform .12s ease;
         }
-        .agreement-choice:hover,
+        .agreement-choice:disabled { cursor:not-allowed; background:#f5f8fa; }
+        .agreement-choice:hover:not(:disabled),
         .agreement-choice:focus-visible {
             transform: translateY(-1px);
             border-color: #8fc4d3;
@@ -3083,6 +3087,7 @@ function statusBadge(string $s): string
                             <select id="agreementSelect" disabled aria-label="Convenio seleccionado">
                                 <option value="">— Seleccionar —</option>
                                 <?php foreach ($activeAgreements as $a): ?>
+                                    <?php if (empty($a['linked_decree_id'])) continue; ?>
                                     <option
                                         value="<?php echo (int) $a['id']; ?>"
                                         <?php echo (int) $a['id'] === (int) $createReportValue('agreement_id') ? 'selected' : ''; ?>
@@ -3274,13 +3279,14 @@ function statusBadge(string $s): string
                         <?php if ($activeAgreements !== []): ?>
                             <div class="agreement-choice-list">
                                 <?php foreach ($activeAgreements as $agreement): ?>
-                                    <button class="agreement-choice" type="button" data-select-agreement="<?php echo (int) $agreement['id']; ?>">
+                                    <?php $hasLinkedDecree = !empty($agreement['linked_decree_id']); ?>
+                                    <button class="agreement-choice" type="button" <?php if ($hasLinkedDecree): ?>data-select-agreement="<?=(int) $agreement['id']?>"<?php else: ?>disabled<?php endif; ?>>
                                         <span>
                                             <strong><?php echo htmlspecialchars((string) $agreement['agreement_number'], ENT_QUOTES, 'UTF-8'); ?></strong>
                                             <small><?php echo htmlspecialchars((string) $agreement['program_item'], ENT_QUOTES, 'UTF-8'); ?></small>
                                             <small>Vigente hasta <?php echo htmlspecialchars(date('d-m-Y', strtotime((string) $agreement['end_date'])), ENT_QUOTES, 'UTF-8'); ?></small>
                                         </span>
-                                        <span class="agreement-choice-action">Seleccionar</span>
+                                        <span class="agreement-choice-action"><?=$hasLinkedDecree ? 'Seleccionar' : 'Falta vincular decreto en Mis convenios'?></span>
                                     </button>
                                 <?php endforeach; ?>
                             </div>

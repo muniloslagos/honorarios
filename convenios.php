@@ -91,7 +91,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($supervisionUnit === '') {
                 throw new RuntimeException('Selecciona una dirección o unidad de supervisión habilitada.');
             }
-            $decreeId = trim((string) ($_POST['decree_id'] ?? ''));
+            $decreeId = filter_var($_POST['decree_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($decreeId === false) {
+                throw new RuntimeException('Selecciona o agrega el decreto aprobatorio antes de guardar el convenio.');
+            }
+            $ownDecree = $pdo->prepare('SELECT 1 FROM decrees WHERE id = ? AND honorario_user_id = ?');
+            $ownDecree->execute([$decreeId, $dbUser['id']]);
+            if (!$ownDecree->fetchColumn()) {
+                throw new RuntimeException('Selecciona un decreto registrado en Mis decretos.');
+            }
 
             $functionItems = $_POST['functions_items'] ?? [];
             $functionsList = [];
@@ -163,7 +171,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'prog' => $programItem,
                 'profession' => $professionExperience,
                 'supervision' => $supervisionUnit,
-                'decree' => $decreeId !== '' ? (int) $decreeId : null,
+                'decree' => $decreeId,
                 'pdfn' => $agreementPdf['original_name'] ?? null,
                 'pdfp' => $agreementPdf['stored_path'] ?? null,
                 'st' => $status,
@@ -951,7 +959,7 @@ if (count($agreements) > 0) {
                                     </p>
                                 </td>
                                 <td><?php echo htmlspecialchars((string) $a['start_date'] . ' a ' . (string) $a['end_date'], ENT_QUOTES, 'UTF-8'); ?></td>
-                                <td><?php echo htmlspecialchars((string) ($a['decree_number'] ?? '-'), ENT_QUOTES, 'UTF-8'); ?></td>
+                                <td><?php echo htmlspecialchars((string) ($a['decree_number'] ?? 'Falta vincular decreto'), ENT_QUOTES, 'UTF-8'); ?></td>
                                 <td>
                                     <?php if (!empty($a['pdf_path'])): ?>
                                         <a class="pdf-link" href="<?php echo htmlspecialchars((string) $a['pdf_path'], ENT_QUOTES, 'UTF-8'); ?>" target="_blank" rel="noopener">Ver PDF</a>
@@ -1057,14 +1065,15 @@ if (count($agreements) > 0) {
                         <div class="field decree-field">
                             <label for="agreementDecree">N° decreto que lo aprueba</label>
                             <div class="decree-helper">
-                            <select name="decree_id" id="agreementDecree">
-                                <option value="">-- Seleccionar --</option>
+                            <select name="decree_id" id="agreementDecree" required aria-describedby="agreementDecreeHelp">
+                                <option value="">Selecciona un decreto</option>
                                 <?php foreach ($decrees as $d): ?>
-                                    <option value="<?php echo (int) $d['id']; ?>"><?php echo htmlspecialchars((string) $d['decree_number'] . ' (' . (string) $d['decree_date'] . ')', ENT_QUOTES, 'UTF-8'); ?></option>
+                                    <option value="<?php echo (int) $d['id']; ?>" <?=(string) $d['id'] === ($_POST['decree_id'] ?? '') ? 'selected' : ''?>><?php echo htmlspecialchars((string) $d['decree_number'] . ' (' . (string) $d['decree_date'] . ')', ENT_QUOTES, 'UTF-8'); ?></option>
                                 <?php endforeach; ?>
                             </select>
                                 <button class="btn btn-link" type="button" id="openDecreeModal">¿No existe? Agregar decreto</button>
                             </div>
+                            <small id="agreementDecreeHelp">Debes vincular el decreto aprobatorio para guardar el convenio.</small>
                             <p class="form-hint" id="inlineDecreeStatus" role="status" hidden></p>
                         </div>
                     </div>

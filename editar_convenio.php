@@ -41,9 +41,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $data['status'] = $today < $start ? 'PENDIENTE_FIRMA' : ($today > $end ? 'NO_VIGENTE' : 'VIGENTE');
         $data['supervision_unit'] = (string) ($_POST['supervision_unit'] ?? '');
         if ($data['supervision_unit'] === '' || (!in_array($data['supervision_unit'], $directions, true) && $data['supervision_unit'] !== $agreement['supervision_unit'])) throw new RuntimeException('Selecciona una dirección habilitada.');
-        $decreeId = (int) ($_POST['decree_id'] ?? 0);
-        if ($decreeId && !isset($decrees[$decreeId])) throw new RuntimeException('Selecciona un decreto de tu perfil.');
-        $data['decree_id'] = $decreeId ?: null;
+        $decreeId = filter_var($_POST['decree_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($decreeId === false || !isset($decrees[$decreeId])) {
+            throw new RuntimeException('Selecciona un decreto registrado en Mis decretos antes de guardar el convenio.');
+        }
+        $data['decree_id'] = $decreeId;
         $pdo->beginTransaction();
         if (!lockOwnedAgreement($pdo, $id, (int) $user['id'])) {
             throw new RuntimeException('El convenio ya no está disponible para edición.');
@@ -167,12 +169,15 @@ $savedPdfName = $hasPdf ? (trim((string) ($agreement['pdf_original_name'] ?? '')
                     </div>
                     <div class="edit-field">
                         <label for="edit-decree">Decreto aprobatorio</label>
-                        <select class="edit-control" name="decree_id" id="edit-decree">
-                            <option value="">Sin decreto</option>
-                            <?php foreach ($decrees as $decreeId => $number): ?>
-                                <option <?=(int) $decreeId === (int) $value('decree_id') ? 'selected' : ''?> value="<?=(int) $decreeId?>"><?=$escape($number)?></option>
-                            <?php endforeach; ?>
-                        </select>
+                        <div>
+                            <select class="edit-control" name="decree_id" id="edit-decree" required aria-describedby="edit-decree-help">
+                                <option value="">Selecciona un decreto</option>
+                                <?php foreach ($decrees as $decreeId => $number): ?>
+                                    <option <?=(int) $decreeId === (int) $value('decree_id') ? 'selected' : ''?> value="<?=(int) $decreeId?>"><?=$escape($number)?></option>
+                                <?php endforeach; ?>
+                            </select>
+                            <p class="edit-help" id="edit-decree-help">Obligatorio. Si falta el decreto, agrégalo en <a href="decretos.php" target="_blank" rel="noopener">Mis decretos</a> y vuelve a abrir este formulario.</p>
+                        </div>
                     </div>
                 </div>
                 <fieldset class="edit-payment-mode" aria-describedby="edit-payment-summary">
