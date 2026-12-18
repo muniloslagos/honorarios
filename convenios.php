@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/src/agreement_edit.php';
 
 require_once __DIR__ . '/src/auth.php';
 require_once __DIR__ . '/src/honorario_data.php';
@@ -10,7 +11,7 @@ $pdo = db();
 $supervisionDirections = $pdo->query('SELECT id, name FROM directions WHERE is_active = 1 ORDER BY name')->fetchAll(PDO::FETCH_KEY_PAIR);
 $selectedSupervisionDirectionId = (int) ($_POST['supervision_direction_id'] ?? $dbUser['direction_id'] ?? 0);
 
-$success = '';
+$success = isset($_GET['edited']) ? 'Convenio actualizado correctamente.' : '';
 $error = '';
 $showCreateAgreementForm = isset($_POST['create_agreement']) || isset($_POST['create_decree_inline']);
 $_SESSION['inline_decree_csrf'] ??= bin2hex(random_bytes(32));
@@ -137,6 +138,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $status = resolveAgreementStatus($startDate, $endDate);
 
+            $duplicate = $pdo->prepare('SELECT id FROM agreements WHERE honorario_user_id=? AND agreement_number=?');
+            $duplicate->execute([$dbUser['id'], $agreementNumber]);
+            if ($duplicate->fetchColumn()) throw new RuntimeException('Ya existe un convenio con ese nombre.');
             $agreementPdf = uploadPdf($_FILES['agreement_pdf'] ?? [], 'agreements/' . $dbUser['run']);
             if ($agreementPdf === null) {
                 throw new RuntimeException('Adjunta el PDF del convenio firmado antes de guardar.');
@@ -147,19 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         program_item, profession_experience, supervision_unit, decree_id, pdf_original_name, pdf_path, status, created_by_user_id
                 ) VALUES (
                         :uid, :num, :ad, :sd, :ed, :ins, :prog, :profession, :supervision, :decree, :pdfn, :pdfp, :st, :actor
-                )
-                ON DUPLICATE KEY UPDATE
-                    agreement_date=VALUES(agreement_date),
-                    start_date=VALUES(start_date),
-                    end_date=VALUES(end_date),
-                    installments_total=VALUES(installments_total),
-                    program_item=VALUES(program_item),
-                        profession_experience=VALUES(profession_experience),
-                        supervision_unit=VALUES(supervision_unit),
-                    decree_id=VALUES(decree_id),
-                    pdf_original_name=VALUES(pdf_original_name),
-                    pdf_path=VALUES(pdf_path),
-                    status=VALUES(status)');
+                )');
 
             $stmt->execute([
                 'uid' => $dbUser['id'],
@@ -204,10 +196,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Convenio invalido para actualizar funciones.');
             }
 
-            $agreementOwner = $pdo->prepare('SELECT id FROM agreements WHERE id = :id AND honorario_user_id = :uid LIMIT 1');
+            if (!hash_equals($_SESSION['inline_decree_csrf'], (string) ($_POST['functions_csrf'] ?? ''))) {
+                throw new RuntimeException('El formulario venció. Recarga la página e inténtalo de nuevo.');
+            }
+            $pdo->beginTransaction();
+            if (!lockOwnedAgreement($pdo, $agreementId, (int) $dbUser['id'])) {
+                throw new RuntimeException('No tienes permiso para editar este convenio.');
+            }
+            $agreementOwner = $pdo->prepare('SELECT a.id FROM agreements a WHERE a.id = :id AND a.honorario_user_id = :uid AND ' . AGREEMENT_WITHOUT_REPORTS);
             $agreementOwner->execute(['id' => $agreementId, 'uid' => $dbUser['id']]);
             if ($agreementOwner->fetch() === false) {
-                throw new RuntimeException('No tienes permisos para editar funciones de este convenio.');
+                throw new RuntimeException('No puedes editar las funciones de este convenio si tiene informes relacionados o no es tuyo.');
             }
 
             $idsRaw = $_POST['function_ids'] ?? [];
@@ -266,7 +265,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            $pdo->beginTransaction();
             try {
                 $updateStmt = $pdo->prepare('UPDATE agreement_functions SET function_text = :txt, sort_order = :ord WHERE id = :id AND agreement_id = :aid');
                 $insertStmt = $pdo->prepare('INSERT INTO agreement_functions (agreement_id, function_text, sort_order) VALUES (:aid, :txt, :ord)');
@@ -307,6 +305,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $success = 'Funciones del convenio actualizadas correctamente.';
         }
     } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
         if ($inlineDecreeJson) {
             if ($e instanceof RuntimeException && !($e instanceof PDOException)) {
                 respondInlineDecree(['error' => $e->getMessage()], 422);
@@ -321,7 +320,7 @@ $decreeStmt = $pdo->prepare('SELECT id, decree_number, decree_date FROM decrees 
 $decreeStmt->execute(['uid' => $dbUser['id']]);
 $decrees = $decreeStmt->fetchAll();
 
-$agreementsStmt = $pdo->prepare('SELECT a.*, d.decree_number FROM agreements a LEFT JOIN decrees d ON d.id = a.decree_id WHERE a.honorario_user_id = :uid ORDER BY a.start_date DESC, a.id DESC');
+$agreementsStmt = $pdo->prepare('SELECT a.*, d.decree_number, (' . AGREEMENT_WITHOUT_REPORTS . ') AS can_edit FROM agreements a LEFT JOIN decrees d ON d.id = a.decree_id WHERE a.honorario_user_id = :uid ORDER BY a.start_date DESC, a.id DESC');
 $agreementsStmt->execute(['uid' => $dbUser['id']]);
 $agreements = $agreementsStmt->fetchAll();
 
@@ -964,8 +963,10 @@ if (count($agreements) > 0) {
                                     <?php $items = $functionsByAgreement[(int) $a['id']] ?? []; ?>
                                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                                     <button class="btn btn-link openViewFunctionsModal" type="button" aria-haspopup="dialog">Ver funciones</button>
+                                    <?php if ($a['can_edit']): ?><a class="btn btn-link" href="editar_convenio.php?id=<?=(int) $a['id']?>">Editar convenio</a><?php else: ?><span class="agreement-meta">No editable: tiene informes asociados</span><?php endif; ?>
                                     <button
                                         class="btn btn-link openEditFunctionsModal"
+                                        <?php if (!$a['can_edit']): ?>style="display:none" disabled<?php endif; ?>
                                         type="button"
                                         data-agreement-id="<?php echo (int) $a['id']; ?>"
                                         data-agreement-number="<?php echo htmlspecialchars((string) $a['agreement_number'], ENT_QUOTES, 'UTF-8'); ?>"
@@ -1183,6 +1184,7 @@ if (count($agreements) > 0) {
                 <p class="form-hint">Puedes editar o agregar funciones. Si una funcion ya tiene actividades en informes, no podra eliminarse.</p>
                 <form method="post" id="editFunctionsForm">
                     <input type="hidden" name="update_agreement_functions" value="1">
+                    <input type="hidden" name="functions_csrf" value="<?=htmlspecialchars($_SESSION['inline_decree_csrf'], ENT_QUOTES, 'UTF-8')?>">
                     <input type="hidden" name="agreement_id" id="editAgreementId" value="0">
                     <div id="editFunctionsRows" class="function-list"></div>
                     <div class="modal-actions">

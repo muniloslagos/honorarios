@@ -9,6 +9,7 @@ require_once __DIR__ . '/src/sgd_certificate.php';
 require_once __DIR__ . '/src/report_workflow_settings.php';
 require_once __DIR__ . '/src/report_period_dates.php';
 require_once __DIR__ . '/src/report_payment.php';
+require_once __DIR__ . '/src/agreement_edit.php';
 
 $authUser = requireRole(ROLE_HONORARIO);
 $_SESSION['report_annex_csrf'] ??= bin2hex(random_bytes(32));
@@ -723,9 +724,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $agreementRow = null;
 
+            $pdo->beginTransaction();
             if ($sourceType === 'CONVENIO') {
                 if ($agreementId === null) {
                     throw new RuntimeException('Debes seleccionar convenio para este tipo de informe.');
+                }
+                if (!lockOwnedAgreement($pdo, $agreementId, (int) $dbUser['id'])) {
+                    throw new RuntimeException('No se encontró el convenio seleccionado.');
                 }
 
                 $agreementFetch = $pdo->prepare('SELECT a.id, a.agreement_number, a.agreement_date, a.start_date, a.end_date, a.installments_total, a.program_item, a.profession_experience, a.supervision_unit, d.decree_number, d.decree_date
@@ -851,7 +856,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 :status
             )');
 
-            $pdo->beginTransaction();
             try {
                 $insert->execute([
                 'uid' => $dbUser['id'],
@@ -974,18 +978,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ) VALUES (
                             :uid, :num, :ad, :sd, :ed, :ins, :prog, :profession, :supervision, :decree, :pdfn, :pdfp, :st, :actor
                         )
-                        ON DUPLICATE KEY UPDATE
-                            agreement_date=VALUES(agreement_date),
-                            start_date=VALUES(start_date),
-                            end_date=VALUES(end_date),
-                            installments_total=VALUES(installments_total),
-                            program_item=VALUES(program_item),
-                            profession_experience=VALUES(profession_experience),
-                            supervision_unit=VALUES(supervision_unit),
-                            decree_id=VALUES(decree_id),
-                            pdf_original_name=VALUES(pdf_original_name),
-                            pdf_path=VALUES(pdf_path),
-                            status=VALUES(status)');
+                        ON DUPLICATE KEY UPDATE id=id');
                         $agreementInsert->execute([
                             'uid' => $dbUser['id'],
                             'num' => $agreementNumberManual,
@@ -1482,7 +1475,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $profileDecreeId = (int) $decreeFind->fetchColumn();
                     $agreementInsert = $pdo->prepare('INSERT INTO agreements (honorario_user_id,agreement_number,agreement_date,start_date,end_date,installments_total,program_item,profession_experience,supervision_unit,decree_id,pdf_original_name,pdf_path,status,created_by_user_id)
                                                       VALUES (:uid,:number,:date,:start,:end,:installments,:program,:profession,:supervision,:decree,:name,:path,\'VIGENTE\',:actor)
-                                                      ON DUPLICATE KEY UPDATE agreement_date=VALUES(agreement_date),start_date=VALUES(start_date),end_date=VALUES(end_date),installments_total=VALUES(installments_total),program_item=VALUES(program_item),profession_experience=VALUES(profession_experience),supervision_unit=VALUES(supervision_unit),decree_id=VALUES(decree_id),pdf_original_name=VALUES(pdf_original_name),pdf_path=VALUES(pdf_path),status=VALUES(status)');
+                                                      ON DUPLICATE KEY UPDATE id=id');
                     $agreementInsert->execute([
                         'uid' => $dbUser['id'], 'number' => $manualAgreementNumber, 'date' => $manualAgreementDate,
                         'start' => $manualReport['agreement_start_date'], 'end' => $manualReport['agreement_end_date'],
