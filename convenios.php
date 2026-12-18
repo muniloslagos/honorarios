@@ -630,6 +630,15 @@ if (count($agreements) > 0) {
         .field-help-button { width:21px; height:21px; border:1px solid #b9d6e3; border-radius:50%; background:#edf7fa; color:#07586a; font-weight:750; cursor:help; }
         .field-help-tip { display:none; position:absolute; left:0; top:100%; z-index:10; width:min(280px,65vw); padding:10px 12px; border-radius:8px; background:#17324a; color:#fff; font-size:.82rem; }
         .field-help:hover .field-help-tip, .field-help:focus-within .field-help-tip { display:block; }
+        .payment-mode { margin:12px 0 0; min-inline-size:0; padding:10px 12px 12px; border:1px solid var(--c-line, #cfe0ed); border-radius:10px; }
+        .payment-mode legend { padding:0 5px; font-weight:700; }
+        .payment-mode-options { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap:8px; }
+        .payment-mode-option { padding:8px 10px; border:1px solid #cfe0ed; border-radius:8px; }
+        .payment-mode-option:has(input:checked) { border-color:#70afbd; background:#edf7fa; }
+        .payment-mode-option label { display:flex; align-items:center; gap:7px; font-weight:700; }
+        .payment-mode-option input[type="radio"] { width:auto; margin:0; accent-color:#086476; }
+        .payment-mode-help { display:block; margin:4px 0 0; font-size:.82rem; color:var(--c-muted); }
+        .payment-mode-summary { margin:8px 0 0; font-size:.82rem; }
         .field label {
             font-size: .76rem;
             letter-spacing: .06em;
@@ -1003,12 +1012,12 @@ if (count($agreements) > 0) {
                             <input type="date" name="agreement_date" required>
                         </div>
                         <div class="field">
-                            <label>Fecha Inicio</label>
-                            <input type="date" name="start_date" required>
+                            <label for="agreementValidityStart">Fecha Inicio</label>
+                            <input type="date" id="agreementValidityStart" name="start_date" required value="<?=htmlspecialchars(isset($_POST['create_agreement']) && is_string($_POST['start_date'] ?? null) ? $_POST['start_date'] : '', ENT_QUOTES, 'UTF-8')?>">
                         </div>
                         <div class="field">
-                            <label>Fecha Fin</label>
-                            <input type="date" name="end_date" required>
+                            <label for="agreementValidityEnd">Fecha Fin</label>
+                            <input type="date" id="agreementValidityEnd" name="end_date" required value="<?=htmlspecialchars(isset($_POST['create_agreement']) && is_string($_POST['end_date'] ?? null) ? $_POST['end_date'] : '', ENT_QUOTES, 'UTF-8')?>">
                         </div>
 
                         <div class="field">
@@ -1058,6 +1067,21 @@ if (count($agreements) > 0) {
                             <p class="form-hint" id="inlineDecreeStatus" role="status" hidden></p>
                         </div>
                     </div>
+
+                    <fieldset class="payment-mode" aria-describedby="agreementPaymentSummary">
+                        <legend>Modalidad de pago</legend>
+                        <div class="payment-mode-options">
+                            <div class="payment-mode-option">
+                                <label for="agreementPaymentMonthly"><input type="radio" id="agreementPaymentMonthly" name="agreement_payment_indicator" aria-describedby="agreementMonthlyHelp" checked disabled> Pago mensual</label>
+                                <small class="payment-mode-help" id="agreementMonthlyHelp">Una cuota por cada mes de vigencia del convenio. Es la opción que el sistema marca por defecto.</small>
+                            </div>
+                            <div class="payment-mode-option">
+                                <label for="agreementPaymentMilestone"><input type="radio" id="agreementPaymentMilestone" name="agreement_payment_indicator" aria-describedby="agreementMilestoneHelp" disabled> Pago por cumplimiento</label>
+                                <small class="payment-mode-help" id="agreementMilestoneHelp">Para pagos contra la entrega de servicios o el cumplimiento de actividades. Ingresa el total de pagos pactados; si el convenio contempla un solo pago, ingresa 1.</small>
+                            </div>
+                        </div>
+                        <p class="payment-mode-summary" id="agreementPaymentSummary" role="status">La modalidad se marca automáticamente según la vigencia y el número de cuotas o pagos.</p>
+                    </fieldset>
 
                     <div class="grid-2" style="margin-top:12px;">
                         <div class="field">
@@ -1270,29 +1294,49 @@ if (count($agreements) > 0) {
         const validityStart = agreementFormCard?.querySelector('[name="start_date"]');
         const validityEnd = agreementFormCard?.querySelector('[name="end_date"]');
         const agreementInstallments = document.getElementById('agreementInstallments');
+        const paymentMonthly = document.getElementById('agreementPaymentMonthly');
+        const paymentMilestone = document.getElementById('agreementPaymentMilestone');
+        const paymentSummary = document.getElementById('agreementPaymentSummary');
 
-        if (validityStart && validityEnd && agreementInstallments) {
+        if (validityStart && validityEnd && agreementInstallments && paymentMonthly && paymentMilestone && paymentSummary) {
             let installmentsEdited = agreementInstallments.value !== '';
-            agreementInstallments.addEventListener('input', () => {
-                installmentsEdited = agreementInstallments.value !== '' || agreementInstallments.validity.badInput;
-            });
-            const updateInstallments = () => {
+            const updateInstallments = (fillSuggested) => {
                 const start = validityStart.value;
                 const end = validityEnd.value;
                 const reversed = Boolean(start && end && validityEnd.valueAsNumber < validityStart.valueAsNumber);
                 validityEnd.setCustomValidity(reversed ? 'La fecha de fin de vigencia no puede ser anterior a la de inicio.' : '');
-                if (installmentsEdited) return;
-                if (!start || !end || reversed) {
-                    agreementInstallments.value = '';
-                    return;
+                let suggested = null;
+                if (start && end && !reversed) {
+                    const [startYear, startMonth] = start.split('-').map(Number);
+                    const [endYear, endMonth] = end.split('-').map(Number);
+                    if (startYear >= 1000 && endYear <= 9999) {
+                        suggested = (endYear - startYear) * 12 + endMonth - startMonth + 1;
+                    }
                 }
-                const [startYear, startMonth] = start.split('-').map(Number);
-                const [endYear, endMonth] = end.split('-').map(Number);
-                agreementInstallments.value = (endYear - startYear) * 12 + endMonth - startMonth + 1;
+                if (fillSuggested && !installmentsEdited) {
+                    agreementInstallments.value = suggested ?? '';
+                }
+                const entered = agreementInstallments.valueAsNumber;
+                const isOverride = suggested !== null && agreementInstallments.validity.valid
+                    && Number.isInteger(entered) && entered !== suggested;
+                if (suggested !== null && entered === suggested) installmentsEdited = false;
+                paymentMonthly.checked = !isOverride;
+                paymentMilestone.checked = isOverride;
+                const periodLabel = suggested === 1 ? '1 cuota' : `${suggested} cuotas`;
+                const modeLabel = isOverride ? 'Pago por cumplimiento' : 'Pago mensual';
+                const message = suggested === null
+                    ? 'Completa las fechas de vigencia para calcular las cuotas mensuales.'
+                    : `Según la vigencia: ${periodLabel}. Modalidad marcada: ${modeLabel}.`;
+                if (paymentSummary.textContent !== message) paymentSummary.textContent = message;
             };
-            validityStart.addEventListener('input', updateInstallments);
-            validityEnd.addEventListener('input', updateInstallments);
-            updateInstallments();
+            agreementInstallments.addEventListener('input', () => {
+                installmentsEdited = agreementInstallments.value !== '' || agreementInstallments.validity.badInput;
+                updateInstallments(false);
+            });
+            agreementInstallments.addEventListener('blur', () => updateInstallments(true));
+            validityStart.addEventListener('input', () => updateInstallments(true));
+            validityEnd.addEventListener('input', () => updateInstallments(true));
+            updateInstallments(true);
         }
         const openAgreementFormButton = document.getElementById('openAgreementForm');
         const cancelAgreementFormButton = document.getElementById('cancelAgreementForm');

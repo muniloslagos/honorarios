@@ -8,6 +8,7 @@ require_once __DIR__ . '/src/convenio_report_pdf.php';
 require_once __DIR__ . '/src/sgd_certificate.php';
 require_once __DIR__ . '/src/report_workflow_settings.php';
 require_once __DIR__ . '/src/report_period_dates.php';
+require_once __DIR__ . '/src/report_payment.php';
 
 $authUser = requireRole(ROLE_HONORARIO);
 $_SESSION['report_annex_csrf'] ??= bin2hex(random_bytes(32));
@@ -188,6 +189,25 @@ function paymentCertificateSigners(PDO $pdo, int $directionId, string $assignmen
     return $stmt->fetchAll();
 }
 
+function paperReportSigners(PDO $pdo, int $directionId): array
+{
+    $options = [];
+    foreach (['PRINCIPAL', 'SUBROGANTE'] as $type) {
+        foreach (paymentCertificateSigners($pdo, $directionId, $type) as $person) {
+            $options[(int) $person['id']] ??= $person + ['assignment_type' => $type];
+        }
+    }
+    return $options;
+}
+
+function paperReportSignerRole(array $report, bool $substitute): string
+{
+    $role = ($report['mailbox_type'] ?? '') === 'DEPARTAMENTO' ? 'Jefe(a)' : 'Director(a)';
+    $unit = trim((string) ($report['direction_name'] ?? $report['supervision_unit'] ?? ''));
+    $unit = preg_replace('/^(Dirección|Departamento)\s+(de\s+)?/iu', '', $unit) ?? $unit;
+    return $role . ($unit !== '' ? ' de ' . $unit : '') . ($substitute ? ' (subrogante)' : '');
+}
+
 if (($_GET['action'] ?? '') === 'preview_payment_certificate' && $selectedReportId > 0) {
     $dateIssue = savedReportPeriodDateIssue($pdo, $selectedReportId, (int) $dbUser['id']);
     if ($dateIssue !== '') { http_response_code(422); header('Content-Type: text/plain; charset=UTF-8'); exit($dateIssue); }
@@ -201,11 +221,14 @@ if (($_GET['action'] ?? '') === 'preview_payment_certificate' && $selectedReport
     $paymentReport = $certificateStmt->fetch();
     if (!$paymentReport) { http_response_code(404); exit('Informe no disponible.'); }
     $directorName = '';
-    $directorRole = ($paymentReport['mailbox_type'] ?? '') === 'DEPARTAMENTO' ? 'Jefe(a)' : 'Director(a)';
-    $unit = trim((string) ($paymentReport['direction_name'] ?? $paymentReport['supervision_unit'] ?? ''));
-    $unit = preg_replace('/^(Dirección|Departamento)\s+(de\s+)?/iu', '', $unit) ?? $unit;
-    if ($unit !== '') $directorRole .= ' de ' . $unit;
-    if (!$reportSgdEnabled) {
+    $directorRole = paperReportSignerRole($paymentReport, false);
+    $paperSignerId = (int) ($paymentReport['paper_signer_profile_id'] ?? 0);
+    if (!$reportSgdEnabled && $paperSignerId > 0) {
+        $signer = paperReportSigners($pdo, (int) $paymentReport['direction_id'])[$paperSignerId] ?? null;
+        if ($signer === null) { http_response_code(422); exit('El firmante guardado ya no está habilitado para la unidad de este informe. Contacta a Administración.'); }
+        $directorName = (string) $signer['full_name'];
+        $directorRole = paperReportSignerRole($paymentReport, $signer['assignment_type'] === 'SUBROGANTE');
+    } elseif (!$reportSgdEnabled) {
         $substituteId = filter_var($_GET['certificate_substitute'] ?? '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
         if ($substituteId === false) { http_response_code(422); exit('Selección de firmante no válida.'); }
         $directors = paymentCertificateSigners($pdo, (int) ($paymentReport['direction_id'] ?: $configuredDirectionId), $substituteId ? 'SUBROGANTE' : 'PRINCIPAL');
@@ -233,9 +256,9 @@ if (in_array((string) ($_GET['action'] ?? ''), ['preview_pdf', 'preview_draft_pd
         http_response_code(403);
         exit('No se pudo autorizar la vista previa.');
     }
-    $reportPreviewStmt = $pdo->prepare('SELECT agreement_id, status, report_month, report_year, provider_name, profession_experience, supervision_unit, source_type, program_activity_text, decree_number_text, agreement_start_date, agreement_end_date, installment_number, boleta_number, boleta_date, boleta_amount
-                                        FROM monthly_reports
-                                        WHERE id = :id AND honorario_user_id = :uid
+    $reportPreviewStmt = $pdo->prepare('SELECT r.*, dir.name AS direction_name, dir.mailbox_type
+                                        FROM monthly_reports r LEFT JOIN directions dir ON dir.id=r.direction_id
+                                        WHERE r.id = :id AND r.honorario_user_id = :uid
                                         LIMIT 1');
     $reportPreviewStmt->execute(['id' => $selectedReportId, 'uid' => $dbUser['id']]);
     $previewReport = $reportPreviewStmt->fetch();
@@ -323,6 +346,13 @@ if (in_array((string) ($_GET['action'] ?? ''), ['preview_pdf', 'preview_draft_pd
         }
     }
 
+    $paperSignerId = (int) ($previewReport['paper_signer_profile_id'] ?? 0);
+    if (!$reportSgdEnabled && $paperSignerId > 0) {
+        $signer = paperReportSigners($pdo, (int) $previewReport['direction_id'])[$paperSignerId] ?? null;
+        if ($signer === null) { http_response_code(422); exit('El firmante guardado ya no está habilitado para la unidad de este informe. Contacta a Administración.'); }
+        $previewReport['paper_signer_name'] = (string) $signer['full_name'];
+        $previewReport['paper_signer_role'] = paperReportSignerRole($previewReport, $signer['assignment_type'] === 'SUBROGANTE');
+    }
     $pdfContent = (string) ($previewReport['source_type'] ?? '') === 'CONVENIO'
         ? buildConvenioReportPdf($previewReport, convenioActivitiesWithText($activityRows))
         : buildSimplePdf($lines);
@@ -571,6 +601,8 @@ $activeAgreements = array_values(array_filter($agreements, static function (arra
 
     return $startDate !== '' && $endDate !== '' && $startDate <= $today && $endDate >= $today;
 }));
+$createPaperSigners = !$reportSgdEnabled && $configuredDirectionName !== '' && $activeAgreements
+    ? paperReportSigners($pdo, $configuredDirectionId) : [];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
@@ -641,9 +673,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'create_report') {
             $month = (int) ($_POST['report_month'] ?? 0);
             $year = (int) ($_POST['report_year'] ?? 0);
-            $provider = trim((string) ($_POST['provider_name'] ?? ''));
-            $profession = trim((string) ($_POST['profession_experience'] ?? ''));
+            $provider = trim((string) ($dbUser['full_name'] ?? ''));
+            $profession = trim((string) ($dbUser['profession_experience'] ?? ''));
             $supervisionUnit = $configuredDirectionName;
+            $activityFrom = $activityUntil = $paperSignerId = null;
             $saveProfileRecords = isset($_POST['save_profile_records']);
 
             $sourceType = 'CONVENIO';
@@ -673,11 +706,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $boletaDate = trim((string) ($_POST['boleta_date'] ?? ''));
             $boletaAmount = normalizeBoletaAmount((string) ($_POST['boleta_amount'] ?? ''));
 
-            if ($month < 1 || $month > 12 || $year < 2020) {
+            if ($month < 1 || $month > 12 || $year < 2020 || $year > 2100) {
                 throw new RuntimeException('Mes o anio invalido.');
-            }
-            if ($provider === '' || $profession === '') {
-                throw new RuntimeException('Nombre prestador y profesion/oficio son obligatorios.');
             }
             if ($supervisionUnit === '') {
                 throw new RuntimeException('El administrador debe asignarte una dirección antes de crear el informe.');
@@ -689,12 +719,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($installmentsTotalManual === null || $installmentsTotalManual < 1) {
                     throw new RuntimeException('Para guardar el convenio en el perfil debes informar el total de cuotas.');
                 }
-            }
-            if ($programText === '') {
-                throw new RuntimeException('Debes informar programa, convenio y/o actividad.');
-            }
-            if ($startDate === '' || $endDate === '') {
-                throw new RuntimeException('Debes ingresar vigencia inicio y fin.');
             }
 
             $agreementRow = null;
@@ -721,13 +745,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     throw new RuntimeException('El convenio seleccionado no se encuentra vigente.');
                 }
 
-                $profession = trim((string) ($agreementRow['profession_experience'] ?? $profession));
+                $profession = trim((string) ($agreementRow['profession_experience'] ?? '')) ?: $profession;
                 $supervisionUnit = $configuredDirectionName;
-                $programText = trim((string) ($agreementRow['program_item'] ?? $programText));
-                $decreeText = trim((string) ($agreementRow['decree_number'] ?? $decreeText));
-                $decreeDate = trim((string) ($agreementRow['decree_date'] ?? $decreeDate));
-                $startDate = trim((string) ($agreementRow['start_date'] ?? $startDate));
-                $endDate = trim((string) ($agreementRow['end_date'] ?? $endDate));
+                $programText = trim((string) ($agreementRow['program_item'] ?? ''));
+                $decreeText = trim((string) ($agreementRow['decree_number'] ?? ''));
+                $decreeDate = trim((string) ($agreementRow['decree_date'] ?? ''));
+                $startDate = $agreementStartDate;
+                $endDate = $agreementEndDate;
+                $boletaNumber = $boletaDate = '';
+                $boletaAmount = null;
+                [$activityFrom, $activityUntil] = reportAgreementPaymentRange($agreementRow,
+                    $_POST['activity_from_month'] ?? null, $_POST['activity_until_month'] ?? null);
+                if (!$reportSgdEnabled) {
+                    $candidate = filter_var($_POST['paper_signer_profile_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                    if ($candidate === false || !isset($createPaperSigners[$candidate])) {
+                        throw new RuntimeException('Selecciona un titular o subrogante habilitado de tu unidad. Si no hay opciones, contacta a Administración.');
+                    }
+                    $paperSignerId = $candidate;
+                }
 
                 $maxInstallments = isset($agreementRow['installments_total']) ? (int) $agreementRow['installments_total'] : null;
                 if ($installment === null || $installment < 1) {
@@ -752,6 +787,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
+            if ($provider === '' || $profession === '' || $programText === '' || $startDate === '' || $endDate === '') {
+                throw new RuntimeException('Faltan datos en tu perfil o en el convenio. Revísalos antes de crear el informe.');
+            }
             $dateIssue = reportPeriodDateIssue($year, $month, [
                 'del convenio' => $sourceType === 'CONVENIO' ? ($agreementRow['agreement_date'] ?? '') : $agreementDateManual,
                 'del decreto' => $decreeDate,
@@ -759,6 +797,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
             if ($dateIssue !== '') throw new RuntimeException($dateIssue);
 
+            try {
+                $pdo->query('SELECT activity_period_start, activity_period_end, paper_signer_profile_id FROM monthly_reports LIMIT 0');
+            } catch (PDOException $e) {
+                if ($e->getCode() !== '42S22') throw $e;
+                throw new RuntimeException('Falta instalar la actualización 022 en la base de datos. Contacta a Administración.');
+            }
             $insert = $pdo->prepare('INSERT INTO monthly_reports (
                 honorario_user_id,
                 report_month,
@@ -775,6 +819,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 agreement_start_date,
                 agreement_end_date,
                 installment_number,
+                activity_period_start,
+                activity_period_end,
+                paper_signer_profile_id,
                 boleta_number,
                 boleta_date,
                 boleta_amount,
@@ -795,6 +842,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 :start_date,
                 :end_date,
                 :installment,
+                :activity_from,
+                :activity_until,
+                :paper_signer,
                 :boleta_number,
                 :boleta_date,
                 :boleta_amount,
@@ -819,6 +869,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'start_date' => $startDate,
                 'end_date' => $endDate,
                 'installment' => $installment,
+                'activity_from' => $activityFrom,
+                'activity_until' => $activityUntil,
+                'paper_signer' => $paperSignerId,
                 'boleta_number' => $boletaNumber !== '' ? $boletaNumber : null,
                 'boleta_date' => $boletaDate !== '' ? $boletaDate : null,
                 'boleta_amount' => $boletaAmount,
@@ -1755,33 +1808,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$reportsStmt = $pdo->prepare('SELECT
-    r.id,
-    r.report_month,
-    r.report_year,
-    r.source_type,
-    r.status,
-    r.director_signed_at,
-    r.finance_approved_at,
-    r.finance_rejected_at,
-    r.finance_observation,
-    r.submitted_at,
-    r.created_at,
-    r.agreement_id,
-    r.direction_id,
-    r.provider_name,
-    r.profession_experience,
-    r.supervision_unit,
-    r.program_activity_text,
-    r.decree_number_text,
-    r.decree_date,
-    r.agreement_start_date,
-    r.agreement_end_date,
-    r.installment_number,
-    r.boleta_number,
-    r.boleta_date,
-    r.boleta_amount,
-    r.director_rejection_observation,
+$reportsStmt = $pdo->prepare('SELECT r.*,
     (SELECT COUNT(*) FROM monthly_report_activities a WHERE a.report_id = r.id) AS activities_count,
     (SELECT COUNT(*) FROM signature_requests sr WHERE sr.report_id = r.id AND (sr.sent_at IS NOT NULL OR sr.status IN (\'PENDIENTE\', \'FIRMADO\', \'EXPIRADO\'))) AS signature_requests_count,
     (SELECT COUNT(*) FROM monthly_report_files bf WHERE bf.report_id = r.id AND bf.file_type = \'BOLETA\') AS boleta_file_count,
@@ -2839,7 +2866,7 @@ function statusBadge(string $s): string
         .report-action-buttons form { margin: 0; }
         .annex-drop { border: 1px dashed var(--border); border-radius: 10px; padding: 14px; background: #f6fafc; }
         .annex-drop.is-dragging { border-color: #087286; background: #e8f6f8; }
-        .annex-drop [hidden], .annex-files [hidden] { display: none !important; }
+        .annex-drop [hidden], .annex-files [hidden], #activityPaymentPeriod [hidden] { display: none !important; }
         .annex-drop button { align-self: flex-start; }
         #annexErrors { color: #a32523; white-space: pre-line; }
         #annexErrors:empty, .annex-files:empty { display: none; }
@@ -3035,11 +3062,11 @@ function statusBadge(string $s): string
                         </div>
                         <div class="field">
                             <label>Nombre del prestador</label>
-                            <input name="provider_name" required value="<?php echo $createReportValue('provider_name', (string) $dbUser['full_name']); ?>">
+                            <input name="provider_name" readonly value="<?=htmlspecialchars((string) $dbUser['full_name'], ENT_QUOTES, 'UTF-8')?>">
                         </div>
                         <div class="field">
                             <label>Profesión / Oficio / Experiencia</label>
-                            <input name="profession_experience" required value="<?php echo $createReportValue('profession_experience', (string) ($dbUser['profession_experience'] ?? '')); ?>">
+                            <input name="profession_experience" readonly value="<?=htmlspecialchars((string) ($dbUser['profession_experience'] ?? ''), ENT_QUOTES, 'UTF-8')?>">
                         </div>
                         <div class="field">
                             <label>Dirección o unidad de supervisión</label>
@@ -3059,7 +3086,8 @@ function statusBadge(string $s): string
                         </div>
                         <div class="field" id="agreementSelectWrap">
                             <label>Convenio</label>
-                            <select name="agreement_id" id="agreementSelect">
+                            <input type="hidden" name="agreement_id" id="selectedAgreementId" value="<?=$createReportValue('agreement_id')?>">
+                            <select id="agreementSelect" disabled aria-label="Convenio seleccionado">
                                 <option value="">— Seleccionar —</option>
                                 <?php foreach ($activeAgreements as $a): ?>
                                     <option
@@ -3072,6 +3100,7 @@ function statusBadge(string $s): string
                                         data-start="<?php echo htmlspecialchars((string) $a['start_date'], ENT_QUOTES, 'UTF-8'); ?>"
                                         data-end="<?php echo htmlspecialchars((string) $a['end_date'], ENT_QUOTES, 'UTF-8'); ?>"
                                         data-installments="<?php echo htmlspecialchars((string) ($a['installments_total'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
+                                        data-monthly-count="<?=reportAgreementMonthlyCount($a['start_date'], $a['end_date'])?>"
                                         data-next-installment="<?php echo htmlspecialchars((string) ($a['next_installment'] ?? 1), ENT_QUOTES, 'UTF-8'); ?>"
                                         data-last-report-period="<?php echo (int) ($a['last_report_period'] ?? 0); ?>"
                                     >
@@ -3082,7 +3111,7 @@ function statusBadge(string $s): string
                         </div>
                         <div class="field">
                             <label>N° decreto aprobatorio</label>
-                            <input name="decree_number_text" id="decreeInput" placeholder="Ej: DEC-2026-101" value="<?php echo $createReportValue('decree_number_text'); ?>">
+                            <input name="decree_number_text" id="decreeInput" readonly>
                         </div>
                         <div class="field">
                             <div class="report-label-with-help"><label for="installmentInput">N.º de cuota</label>
@@ -3166,17 +3195,47 @@ function statusBadge(string $s): string
                     <div class="field-group field-group-4">
                         <div class="field col-span-2">
                             <label>Programa, convenio y/o actividad</label>
-                            <textarea name="program_activity_text" id="programInput" required placeholder="Describe el programa o actividad principal..."><?php echo $createReportValue('program_activity_text'); ?></textarea>
+                            <textarea name="program_activity_text" id="programInput" readonly></textarea>
                         </div>
                         <div class="field">
                             <label>Fecha Inicio</label>
-                            <input type="date" name="agreement_start_date" id="startInput" required value="<?php echo $createReportValue('agreement_start_date'); ?>">
+                            <input type="date" name="agreement_start_date" id="startInput" readonly>
                         </div>
                         <div class="field">
                             <label>Fecha Fin</label>
-                            <input type="date" name="agreement_end_date" id="endInput" required value="<?php echo $createReportValue('agreement_end_date'); ?>">
+                            <input type="date" name="agreement_end_date" id="endInput" readonly>
                         </div>
                     </div>
+
+                    <div id="activityPaymentPeriod" hidden>
+                        <p class="form-section-title">Período de actividades · Pago por cumplimiento</p>
+                        <p id="activitySinglePayment" hidden>El certificado usará toda la vigencia del convenio porque contempla un solo pago.</p>
+                        <div class="field-group field-group-4" id="activityPaymentInputs">
+                            <div class="field">
+                                <label for="activityFromMonth">Mes de inicio de las actividades</label>
+                                <input type="month" id="activityFromMonth" name="activity_from_month" value="<?=$createReportValue('activity_from_month')?>" pattern="[0-9]{4}-(0[1-9]|1[0-2])" placeholder="AAAA-MM" title="Formato AAAA-MM, por ejemplo 2026-03" disabled>
+                            </div>
+                            <div class="field">
+                                <label for="activityUntilMonth">Mes de término de las actividades</label>
+                                <input type="month" id="activityUntilMonth" name="activity_until_month" value="<?=$createReportValue('activity_until_month')?>" pattern="[0-9]{4}-(0[1-9]|1[0-2])" placeholder="AAAA-MM" title="Formato AAAA-MM, por ejemplo 2026-05" disabled>
+                            </div>
+                        </div>
+                    </div>
+                    <?php if (!$reportSgdEnabled): ?>
+                        <p class="form-section-title">Firma en papel</p>
+                        <div class="field">
+                            <label for="paperSignerProfile">Firmante del informe y del certificado de pago</label>
+                            <select name="paper_signer_profile_id" id="paperSignerProfile" required>
+                                <?php if (!$createPaperSigners): ?><option value="">No hay firmantes habilitados para tu unidad</option><?php endif; ?>
+                                <?php foreach ($createPaperSigners as $person): ?>
+                                    <option value="<?=(int) $person['id']?>" <?=((int) $createReportValue('paper_signer_profile_id') === (int) $person['id']) ? 'selected' : ''?>>
+                                        <?=htmlspecialchars($person['full_name'], ENT_QUOTES, 'UTF-8')?> · <?=$person['assignment_type'] === 'PRINCIPAL' ? 'Titular' : 'Subrogante'?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <small><?=$createPaperSigners ? 'Selecciona a un subrogante habilitado si no firma el titular de tu unidad.' : 'Contacta a Administración para que habilite al titular o a un subrogante.'?></small>
+                        </div>
+                    <?php endif; ?>
 
                     <div class="form-footer">
                         <button class="btn btn-ghost" type="button" id="cancelCreateReportBtn">Cancelar</button>
@@ -3289,7 +3348,7 @@ function statusBadge(string $s): string
         ): ?>
         <?php
             $selectedReport = $reportsById[$selectedReportId];
-            $certificateSubstitutes = !$reportSgdEnabled && $wizardStep >= 3
+            $certificateSubstitutes = !$reportSgdEnabled && $wizardStep >= 3 && empty($selectedReport['paper_signer_profile_id'])
                 ? paymentCertificateSigners($pdo, (int) (($selectedReport['direction_id'] ?? 0) ?: $configuredDirectionId), 'SUBROGANTE') : [];
             $selectedIsConvenio = (string) ($selectedReport['source_type'] ?? '') === 'CONVENIO';
             $selectedAnnexes = [];
@@ -4135,7 +4194,7 @@ function statusBadge(string $s): string
         const srcManual      = document.getElementById('srcManual');
         const agreementSelect = document.getElementById('agreementSelect');
         const agreementWrap  = document.getElementById('agreementSelectWrap');
-        const professionInput = document.querySelector('input[name="profession_experience"]');
+        const professionInput = document.querySelector('#reportForm input[name="profession_experience"]');
         const supervisionInput = document.getElementById('supervisionInput');
         const programInput   = document.getElementById('programInput');
         const decreeInput    = document.getElementById('decreeInput');
@@ -4184,12 +4243,28 @@ function statusBadge(string $s): string
         function applyAgreementData(useSuggestions = false) {
             const opt = agreementSelect.options[agreementSelect.selectedIndex];
             if (!opt || !opt.value) return;
-            if (useSuggestions) {
-                if (professionInput) professionInput.value = opt.dataset.profession || professionInput.defaultValue;
-                programInput.value = opt.dataset.program || '';
-                decreeInput.value = opt.dataset.decree || '';
-                startInput.value = opt.dataset.start || '';
-                endInput.value = opt.dataset.end || '';
+            const agreementIdField = document.getElementById('selectedAgreementId');
+            const agreementChanged = agreementIdField.value !== opt.value;
+            agreementIdField.value = opt.value;
+            if (professionInput) professionInput.value = (opt.dataset.profession || '').trim() || professionInput.defaultValue;
+            programInput.value = opt.dataset.program || '';
+            decreeInput.value = opt.dataset.decree || '';
+            startInput.value = opt.dataset.start || '';
+            endInput.value = opt.dataset.end || '';
+            const total = Number(opt.dataset.installments || 0);
+            const monthly = Number(opt.dataset.monthlyCount || 0);
+            const isMilestone = monthly > 0 && total > 0 && total !== monthly;
+            const showDates = isMilestone && total > 1;
+            document.getElementById('activityPaymentPeriod').hidden = !isMilestone;
+            document.getElementById('activitySinglePayment').hidden = total !== 1;
+            document.getElementById('activityPaymentInputs').hidden = !showDates;
+            for (const id of ['activityFromMonth', 'activityUntilMonth']) {
+                const input = document.getElementById(id);
+                input.disabled = !showDates;
+                input.required = showDates;
+                input.min = (opt.dataset.start || '').slice(0, 7);
+                input.max = (opt.dataset.end || '').slice(0, 7);
+                if (agreementChanged) input.value = '';
             }
             if (installmentInput) {
                 const installmentsTotal = Number(opt.dataset.installments || 0);
@@ -4216,7 +4291,6 @@ function statusBadge(string $s): string
             srcManual.checked = isManual;
             srcConvenio.checked = !isManual;
             agreementWrap.style.display = isManual ? 'none' : 'flex';
-            agreementSelect.disabled = isManual;
             manualPdfPanel.classList.remove('is-visible');
             manualPdfPanel.style.display = 'none';
             reportPdfManual.required = false;

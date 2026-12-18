@@ -5,6 +5,7 @@ require_once __DIR__ . '/src/auth.php';
 require_once __DIR__ . '/src/db.php';
 require_once __DIR__ . '/src/firmagob.php';
 require_once __DIR__ . '/src/mailer.php';
+require_once __DIR__ . '/src/convenio_report_pdf.php';
 
 header('Content-Type: text/html; charset=UTF-8');
 
@@ -92,6 +93,8 @@ if ((string) ($_GET['action'] ?? '') === 'certificate_data' && (int) ($_GET['rep
             'source_type' => (string) $report['source_type'],
             'month_name' => $months[(int) $report['report_month']] ?? (string) $report['report_month'],
             'year' => (int) $report['report_year'],
+            'installment' => (int) ($report['installment_number'] ?? 0),
+            'activity_period' => convenioCertificateActivityPeriod($report),
             'honorario_name' => (string) $report['honorario_name'],
             'honorario_run' => (string) $report['honorario_run'],
             'profession' => (string) $report['profession_experience'],
@@ -587,16 +590,22 @@ viewerSignButton.onclick=async()=>{
   const headerBottom=825-headerHeight,certificateTitleY=headerBottom-25;
   certificatePage.drawImage(certificateHeader,{x:(pageWidth-headerWidth)/2,y:headerBottom,width:headerWidth,height:headerHeight});
   certificatePage.drawText('CERTIFICADO',{x:(pageWidth-certificateBold.widthOfTextAtSize('CERTIFICADO',16))/2,y:certificateTitleY,size:16,font:certificateBold});
-  const placeLine=`Los Lagos, ${certificateData.month_name} ${certificateData.year}.`;
+  const placeLine=certificateData.activity_period?'Los Lagos':`Los Lagos, ${certificateData.month_name} ${certificateData.year}.`;
   certificatePage.drawText(placeLine,{x:pageWidth-margin-certificateFont.widthOfTextAtSize(placeLine,11),y:certificateTitleY-34,size:11,font:certificateFont});
+  if(certificateData.installment>0){
+   const quota=`Cuota N.º ${certificateData.installment}`;
+   certificatePage.drawText(quota,{x:(pageWidth-certificateBold.widthOfTextAtSize(quota,11))/2,y:certificateTitleY-53,size:11,font:certificateBold});
+  }
   const certificateBaseRole=certificateData.mailbox_type==='DEPARTAMENTO'?'Jefe(a)':'Director(a)';
   const certificateCapacity=certificateData.assignment_type==='SUBROGANTE'?' Subrogante':'';
   const certificateUnitName=String(certificateData.direction_name||'').replace(/^(Dirección|Departamento)\s+(de\s+)?/i,'');
   const directorRole=`${certificateBaseRole}${certificateCapacity}${certificateUnitName?` de ${certificateUnitName}`:''}`;
   const decreePhrase=certificateData.source_type==='CONVENIO'?'que aprueba convenio de prestación de Servicios a Honorarios':'que aprueba su contratación a honorarios';
   let certificateY=certificateTitleY-76;
-  certificateY=drawParagraph(`${<?=json_encode((string)$director['full_name'])?>}, ${directorRole}, de la Municipalidad de Los Lagos, certifica que la persona prestadora de servicios, ${certificateData.honorario_name}, RUN ${formatRun(certificateData.honorario_run)}, en su calidad de ${String(certificateData.profession||'').toLocaleUpperCase('es-CL')}, de la Municipalidad de Los Lagos según Decreto Afecto N.º ${certificateData.decree_number||'sin número'} de fecha ${formatDate(certificateData.decree_date)}, ${decreePhrase}, cumplió labores satisfactoriamente durante el mes de ${certificateData.month_name} de ${certificateData.year}.`,certificateY);
-  certificateY=drawParagraph(`Para respaldar el pago, se adjuntan la Boleta de Honorarios N.º ${certificateData.boleta_number}, por un monto total de $${formatMoney(certificateData.boleta_amount)}, y el Informe de Actividades correspondiente al mes de ${certificateData.month_name} de ${certificateData.year}.`,certificateY);
+  const coveredPeriod=certificateData.activity_period||`durante el mes de ${certificateData.month_name} de ${certificateData.year}`;
+  const reportReference=certificateData.activity_period?'del período indicado':`correspondiente al mes de ${certificateData.month_name} de ${certificateData.year}`;
+  certificateY=drawParagraph(`${<?=json_encode((string)$director['full_name'])?>}, ${directorRole}, de la Municipalidad de Los Lagos, certifica que la persona prestadora de servicios, ${certificateData.honorario_name}, RUN ${formatRun(certificateData.honorario_run)}, en su calidad de ${String(certificateData.profession||'').toLocaleUpperCase('es-CL')}, de la Municipalidad de Los Lagos según Decreto Afecto N.º ${certificateData.decree_number||'sin número'} de fecha ${formatDate(certificateData.decree_date)}, ${decreePhrase}, cumplió labores satisfactoriamente ${coveredPeriod}.`,certificateY);
+  certificateY=drawParagraph(`Para respaldar el pago, se adjuntan la Boleta de Honorarios N.º ${certificateData.boleta_number}, por un monto total de $${formatMoney(certificateData.boleta_amount)}, y el Informe de Actividades ${reportReference}.`,certificateY);
   drawParagraph('Se extiende el presente certificado para ser presentado en el Departamento de Finanzas de la I. Municipalidad de Los Lagos.',certificateY);
   const certificateImage=signatureType.includes('png')?await certificateDoc.embedPng(signatureBytes):await certificateDoc.embedJpg(signatureBytes);
   const certificateStampWidth=240,certificateStampHeight=certificateStampWidth/expectedRatio;

@@ -424,18 +424,40 @@ function buildConvenioReportPdf(array $report, array $activities): string
         }
     }
 
+    $signer = trim((string) ($report['paper_signer_name'] ?? ''));
+    if ($signer !== '') {
+        $signatureY = min(84.0, $currentY - 22.0);
+        $pageStreams[$pageIndex] .= convenioPdfLine(175, $signatureY, 420, $signatureY);
+        $pageStreams[$pageIndex] .= convenioPdfCenteredText($signer, 297.5, $signatureY - 15, 10, 'F2');
+        $pageStreams[$pageIndex] .= convenioPdfCenteredText((string) $report['paper_signer_role'], 297.5, $signatureY - 29, 9);
+    }
     return convenioPdfBuildDocument($pageStreams, $headerImage);
+}
+
+function convenioCertificateActivityPeriod(array $report): string
+{
+    $from = (string) ($report['activity_period_start'] ?? '');
+    $until = (string) ($report['activity_period_end'] ?? '');
+    if ($from === '' || $until === '') return '';
+    $monthLabel = static fn(string $date): string => strtolower(convenioPdfMonthName((int) substr($date, 5, 2))) . ' de ' . substr($date, 0, 4);
+    if (substr($from, 0, 7) === substr($until, 0, 7)) return 'durante el período de ' . $monthLabel($from);
+    $first = substr($from, 0, 4) === substr($until, 0, 4)
+        ? strtolower(convenioPdfMonthName((int) substr($from, 5, 2))) : $monthLabel($from);
+    return 'entre ' . $first . ' y ' . $monthLabel($until);
 }
 
 function buildPaymentCertificatePreview(array $report, string $directorName, string $directorRole): string
 {
     $month = strtolower(convenioPdfMonthName((int) $report['report_month']));
     $period = $month . ' de ' . $report['report_year'];
+    $activityPeriod = convenioCertificateActivityPeriod($report);
+    $installment = (int) ($report['installment_number'] ?? 0);
     $headerImage = convenioPdfLoadHeader();
     [$stream, $titleY] = $headerImage === null ? ['', 766.0] : convenioPdfHeaderPlacement($headerImage);
     if ($headerImage !== null) $titleY -= 25;
     $stream .= convenioPdfCenteredText('CERTIFICADO DE PAGO', 297.5, $titleY, 16, 'F2');
-    $stream .= convenioPdfCenteredText('Los Lagos, ' . $period, 297.5, $titleY - 34, 11);
+    $stream .= convenioPdfCenteredText($activityPeriod === '' ? 'Los Lagos, ' . $period : 'Los Lagos', 297.5, $titleY - 34, 11);
+    if ($installment > 0) $stream .= convenioPdfCenteredText('Cuota N.º ' . $installment, 297.5, $titleY - 53, 11, 'F2');
     $decree = trim((string) ($report['decree_number_text'] ?? ''));
     $date = convenioPdfDate($report['certificate_decree_date'] ?? null);
     $issuer = $directorName !== '' ? $directorName . ', ' . $directorRole : $directorRole;
@@ -444,10 +466,11 @@ function buildPaymentCertificatePreview(array $report, string $directorName, str
         $issuer . ', de la Municipalidad de Los Lagos, certifica que ' . $provider . ', RUN ' . $report['honorario_run']
             . ', en su calidad de ' . $report['profession_experience']
             . ($decree !== '' ? ', según Decreto N.º ' . $decree . ($date !== '' ? ' de fecha ' . $date : '') : '')
-            . ', cumplió satisfactoriamente las labores de su convenio durante el mes de ' . $period . '.',
+            . ', cumplió satisfactoriamente las labores de su convenio '
+            . ($activityPeriod !== '' ? $activityPeriod : 'durante el mes de ' . $period) . '.',
         'Para respaldar el pago, se adjuntan la Boleta de Honorarios N.º ' . ($report['boleta_number'] ?: 'pendiente')
             . ', por un monto total de $' . number_format((float) $report['boleta_amount'], 0, ',', '.')
-            . ', y el Informe de Actividades correspondiente al mes de ' . $period . '.',
+            . ', y el Informe de Actividades' . ($activityPeriod !== '' ? ' del período indicado' : ' correspondiente al mes de ' . $period) . '.',
         'Se extiende el presente certificado para ser presentado en el Departamento de Finanzas de la I. Municipalidad de Los Lagos.',
     ];
     $pageStreams = [];
