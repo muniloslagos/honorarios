@@ -585,10 +585,7 @@ $agreementsStmt = $pdo->prepare("SELECT a.id, a.agreement_number, a.start_date, 
                                          FROM monthly_reports r
                                          WHERE r.agreement_id = a.id
                                            AND r.honorario_user_id = a.honorario_user_id
-                                           AND r.installment_number IS NOT NULL) AS next_installment,
-                                        (SELECT MAX(r.report_year * 100 + r.report_month)
-                                         FROM monthly_reports r
-                                         WHERE r.agreement_id = a.id AND r.honorario_user_id = a.honorario_user_id) AS last_report_period
+                                           AND r.installment_number IS NOT NULL) AS next_installment
                                  FROM agreements a
                                  LEFT JOIN decrees d ON d.id = a.decree_id AND d.honorario_user_id = a.honorario_user_id
                                  WHERE a.honorario_user_id = :uid
@@ -596,13 +593,13 @@ $agreementsStmt = $pdo->prepare("SELECT a.id, a.agreement_number, a.start_date, 
 $agreementsStmt->execute(['uid' => $dbUser['id']]);
 $agreements = $agreementsStmt->fetchAll();
 $today = date('Y-m-d');
-$activeAgreements = array_values(array_filter($agreements, static function (array $agreement) use ($today): bool {
+$reportableAgreements = array_values(array_filter($agreements, static function (array $agreement) use ($today): bool {
     $startDate = (string) ($agreement['start_date'] ?? '');
     $endDate = (string) ($agreement['end_date'] ?? '');
 
-    return $startDate !== '' && $endDate !== '' && $startDate <= $today && $endDate >= $today;
+    return $startDate !== '' && $endDate !== '' && $startDate <= $today && $endDate >= $startDate;
 }));
-$createPaperSigners = !$reportSgdEnabled && $configuredDirectionName !== '' && $activeAgreements
+$createPaperSigners = !$reportSgdEnabled && $configuredDirectionName !== '' && $reportableAgreements
     ? paperReportSigners($pdo, $configuredDirectionId) : [];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -748,10 +745,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 $agreementStartDate = (string) ($agreementRow['start_date'] ?? '');
                 $agreementEndDate = (string) ($agreementRow['end_date'] ?? '');
-                $currentDate = date('Y-m-d');
-                if ($agreementStartDate === '' || $agreementEndDate === '' || $agreementStartDate > $currentDate || $agreementEndDate < $currentDate) {
-                    throw new RuntimeException('El convenio seleccionado no se encuentra vigente.');
+                if ($agreementStartDate > date('Y-m-d')) {
+                    throw new RuntimeException('La vigencia del convenio aún no comienza.');
                 }
+                $periodIssue = agreementReportPeriodIssue($year, $month, $agreementStartDate, $agreementEndDate);
+                if ($periodIssue !== '') throw new RuntimeException($periodIssue);
 
                 $profession = trim((string) ($agreementRow['profession_experience'] ?? '')) ?: $profession;
                 $supervisionUnit = $configuredDirectionName;
@@ -1818,6 +1816,11 @@ WHERE r.honorario_user_id = :uid
 ORDER BY r.report_year DESC, r.report_month DESC, r.id DESC');
 $reportsStmt->execute(['uid' => $dbUser['id']]);
 $reports = $reportsStmt->fetchAll();
+$usedAgreementPeriods = [];
+foreach ($reports as $report) {
+    if ($report['source_type'] !== 'CONVENIO' || empty($report['agreement_id'])) continue;
+    $usedAgreementPeriods[(int) $report['agreement_id']][] = (int) $report['report_year'] * 100 + (int) $report['report_month'];
+}
 
 $pdfFilesByReport = [];
 $paperExtrasByReport = [];
@@ -3044,7 +3047,7 @@ function statusBadge(string $s): string
                     <div class="field-group field-group-4">
                         <div class="field">
                             <div class="report-label-with-help"><label for="createReportMonth">Mes</label>
-                            <span class="report-field-help"><button type="button" aria-label="Ayuda sobre el período" aria-describedby="report-period-help">?</button><span id="report-period-help" role="tooltip">Sugerimos el mes siguiente al último informe registrado para este convenio. Si aún no hay informes, sugerimos el mes de inicio del convenio. Puedes cambiar el mes y el año.</span></span>
+                            <span class="report-field-help"><button type="button" aria-label="Ayuda sobre el período" aria-describedby="report-period-help">?</button><span id="report-period-help" role="tooltip">Sugerimos el mes siguiente al último informe si está dentro de la vigencia. Si no, sugerimos el primer mes sin informe. Puedes ajustar el mes y el año dentro de la vigencia, aunque el convenio ya haya vencido.</span></span>
                             </div><select id="createReportMonth" name="report_month" aria-describedby="report-period-help" required>
                                 <?php for ($m = 1; $m <= 12; $m++): ?>
                                     <option value="<?php echo $m; ?>" <?php echo $m === (int) $createReportValue('report_month', date('n')) ? 'selected' : ''; ?>>
@@ -3086,7 +3089,7 @@ function statusBadge(string $s): string
                             <input type="hidden" name="agreement_id" id="selectedAgreementId" value="<?=$createReportValue('agreement_id')?>">
                             <select id="agreementSelect" disabled aria-label="Convenio seleccionado">
                                 <option value="">— Seleccionar —</option>
-                                <?php foreach ($activeAgreements as $a): ?>
+                                <?php foreach ($reportableAgreements as $a): ?>
                                     <?php if (empty($a['linked_decree_id'])) continue; ?>
                                     <option
                                         value="<?php echo (int) $a['id']; ?>"
@@ -3100,7 +3103,7 @@ function statusBadge(string $s): string
                                         data-installments="<?php echo htmlspecialchars((string) ($a['installments_total'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
                                         data-monthly-count="<?=reportAgreementMonthlyCount($a['start_date'], $a['end_date'])?>"
                                         data-next-installment="<?php echo htmlspecialchars((string) ($a['next_installment'] ?? 1), ENT_QUOTES, 'UTF-8'); ?>"
-                                        data-last-report-period="<?php echo (int) ($a['last_report_period'] ?? 0); ?>"
+                                        data-suggested-period="<?=suggestAgreementReportPeriod($a['start_date'], $a['end_date'], $usedAgreementPeriods[(int) $a['id']] ?? [])?>"
                                     >
                                         <?php echo htmlspecialchars((string) $a['agreement_number'] . ' — ' . (string) $a['program_item'], ENT_QUOTES, 'UTF-8'); ?>
                                     </option>
@@ -3266,7 +3269,7 @@ function statusBadge(string $s): string
                             <button class="choice-card" type="button" data-open-agreement-step>
                                 <span class="choice-emoji">C</span>
                                 <h4>Relacionarlo a un convenio</h4>
-                                <p>Selecciona un convenio vigente y autocompleta sus antecedentes.</p>
+                                <p>Selecciona un convenio vigente o vencido para autocompletar sus antecedentes.</p>
                             </button>
                             <button class="choice-card" type="button" data-create-source="MANUAL">
                                 <span class="choice-emoji">P</span>
@@ -3276,22 +3279,26 @@ function statusBadge(string $s): string
                         </div>
                     </div>
                     <div class="modal-step" id="createAgreementStep" hidden>
-                        <?php if ($activeAgreements !== []): ?>
+                        <?php if ($reportableAgreements !== []): ?>
                             <div class="agreement-choice-list">
-                                <?php foreach ($activeAgreements as $agreement): ?>
-                                    <?php $hasLinkedDecree = !empty($agreement['linked_decree_id']); ?>
-                                    <button class="agreement-choice" type="button" <?php if ($hasLinkedDecree): ?>data-select-agreement="<?=(int) $agreement['id']?>"<?php else: ?>disabled<?php endif; ?>>
+                                <?php foreach ($reportableAgreements as $agreement): ?>
+                                    <?php
+                                        $hasLinkedDecree = !empty($agreement['linked_decree_id']);
+                                        $hasPendingPeriod = suggestAgreementReportPeriod($agreement['start_date'], $agreement['end_date'], $usedAgreementPeriods[(int) $agreement['id']] ?? []) > 0;
+                                        $canSelectAgreement = $hasLinkedDecree && $hasPendingPeriod;
+                                    ?>
+                                    <button class="agreement-choice" type="button" <?php if ($canSelectAgreement): ?>data-select-agreement="<?=(int) $agreement['id']?>"<?php else: ?>disabled<?php endif; ?>>
                                         <span>
                                             <strong><?php echo htmlspecialchars((string) $agreement['agreement_number'], ENT_QUOTES, 'UTF-8'); ?></strong>
                                             <small><?php echo htmlspecialchars((string) $agreement['program_item'], ENT_QUOTES, 'UTF-8'); ?></small>
-                                            <small>Vigente hasta <?php echo htmlspecialchars(date('d-m-Y', strtotime((string) $agreement['end_date'])), ENT_QUOTES, 'UTF-8'); ?></small>
+                                            <small><?=$agreement['end_date'] < $today ? 'Vencido el' : 'Vigente hasta'?> <?=htmlspecialchars(date('d-m-Y', strtotime($agreement['end_date'])), ENT_QUOTES, 'UTF-8')?></small>
                                         </span>
-                                        <span class="agreement-choice-action"><?=$hasLinkedDecree ? 'Seleccionar' : 'Falta vincular decreto en Mis convenios'?></span>
+                                        <span class="agreement-choice-action"><?=$canSelectAgreement ? 'Seleccionar' : ($hasLinkedDecree ? 'Sin meses pendientes' : 'Falta vincular decreto en Mis convenios')?></span>
                                     </button>
                                 <?php endforeach; ?>
                             </div>
                         <?php else: ?>
-                            <div class="empty-agreements">No tienes convenios vigentes disponibles para crear un informe.</div>
+                            <div class="empty-agreements">No tienes convenios disponibles. Podrás crear un informe cuando comience la vigencia de un convenio.</div>
                         <?php endif; ?>
                         <div class="modal-step-actions">
                             <button class="btn btn-ghost" type="button" id="cancelAgreementChoiceBtn">Cancelar</button>
@@ -4273,14 +4280,12 @@ function statusBadge(string $s): string
                 if (useSuggestions) installmentInput.value = installmentsTotal > 0 && nextInstallment > installmentsTotal ? '' : String(nextInstallment);
             }
             if (useSuggestions) {
-                const last = Number(opt.dataset.lastReportPeriod);
-                const [startYear, startMonth] = (opt.dataset.start || '').split('-').map(Number);
-                const next = last ? new Date(Date.UTC(Math.floor(last / 100), last % 100, 1)) : new Date(Date.UTC(startYear, startMonth - 1, 1));
+                const suggested = Number(opt.dataset.suggestedPeriod);
                 const month = document.getElementById('createReportMonth');
                 const year = month?.form?.elements.namedItem('report_year');
-                if (month && year && Number.isFinite(next.getTime())) {
-                    month.value = String(next.getUTCMonth() + 1);
-                    year.value = String(next.getUTCFullYear());
+                if (month && year && suggested > 0) {
+                    month.value = String(suggested % 100);
+                    year.value = String(Math.floor(suggested / 100));
                 }
             }
         }

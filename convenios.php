@@ -519,6 +519,19 @@ if (count($agreements) > 0) {
         .btn-primary { background: var(--c-primary); color: #fff; }
         .btn-primary:hover { background: var(--c-primary-dark); }
 
+        .btn-add-functions {
+            min-height: 42px;
+            padding-inline: 12px 15px;
+            gap: 8px;
+            border: 1px solid #8fc3ce;
+            background: #e7f5f8;
+            color: #07586a;
+            font-weight: 750;
+        }
+        .btn-add-functions:hover { background: #d7eef3; border-color: #0b7285; }
+        .btn-add-functions:focus-visible { outline: 2px solid #0b7285; outline-offset: 2px; }
+        .btn-add-functions svg { display: block; flex: none; }
+
         .btn-soft {
             background: var(--c-soft);
             color: #244d72;
@@ -1098,7 +1111,12 @@ if (count($agreements) > 0) {
                             <label>Funciones del convenio</label>
                             <div id="createFunctionsHidden"></div>
                             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                                <button class="btn btn-link" type="button" id="openCreateFunctionsModal">Agregar funciones</button>
+                                <button class="btn btn-add-functions" type="button" id="openCreateFunctionsModal" aria-haspopup="dialog">
+                                    <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                                        <circle cx="12" cy="12" r="9"></circle><path d="M8 12h8m-4-4v8"></path>
+                                    </svg>
+                                    Agregar funciones
+                                </button>
                                 <button class="btn btn-link" type="button" id="createFunctionsCount" style="display:none"></button>
                             </div>
                         </div>

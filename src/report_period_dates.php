@@ -1,6 +1,33 @@
 <?php
 declare(strict_types=1);
 
+function agreementReportPeriodIssue(int $year, int $month, string $start, string $end): string
+{
+    $period = sprintf('%04d-%02d', $year, $month);
+    if ($start === '' || $end === '' || $start > $end
+        || $period < substr($start, 0, 7) || $period > substr($end, 0, 7)) {
+        return 'El mes y año del informe deben estar dentro de la vigencia del convenio.';
+    }
+    return '';
+}
+
+function suggestAgreementReportPeriod(string $start, string $end, array $usedPeriods): int
+{
+    $first = new DateTimeImmutable(substr($start, 0, 7) . '-01');
+    $limit = (int) str_replace('-', '', substr($end, 0, 7));
+    $used = array_fill_keys($usedPeriods, true);
+    $last = $used ? max(array_keys($used)) : 0;
+    if ($last > 0) {
+        $next = (new DateTimeImmutable(sprintf('%04d-%02d-01', intdiv($last, 100), $last % 100)))->modify('+1 month');
+        $candidate = (int) $next->format('Ym');
+        if ($next >= $first && $candidate <= $limit) return $candidate;
+    }
+    for ($date = $first; ($candidate = (int) $date->format('Ym')) <= $limit; $date = $date->modify('+1 month')) {
+        if (!isset($used[$candidate])) return $candidate;
+    }
+    return 0;
+}
+
 function reportPeriodDateIssue(int $year, int $month, array $dates): string
 {
     if (!checkdate($month, 1, $year)) return 'El período del informe no es válido.';

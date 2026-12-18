@@ -470,6 +470,7 @@ function buildPaymentCertificatePreview(array $report, string $directorName, str
             . ($activityPeriod !== '' ? $activityPeriod : 'durante el mes de ' . $period) . '.',
         'Para respaldar el pago, se adjuntan la Boleta de Honorarios N.º ' . ($report['boleta_number'] ?: 'pendiente')
             . ', por un monto total de $' . number_format((float) $report['boleta_amount'], 0, ',', '.')
+            . ($installment > 0 ? ', correspondiente a la cuota N.º ' . $installment : '')
             . ', y el Informe de Actividades' . ($activityPeriod !== '' ? ' del período indicado' : ' correspondiente al mes de ' . $period) . '.',
         'Se extiende el presente certificado para ser presentado en el Departamento de Finanzas de la I. Municipalidad de Los Lagos.',
     ];
