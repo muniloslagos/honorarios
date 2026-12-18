@@ -104,9 +104,11 @@ $savedPdfName = $hasPdf ? (trim((string) ($agreement['pdf_original_name'] ?? '')
         .edit-payment-mode legend { padding:0 5px; font-size:.9rem; font-weight:700; }
         .edit-payment-options { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap:8px; }
         .edit-payment-option { padding:8px 10px; border:1px solid #d4e3ef; border-radius:8px; }
-        .edit-payment-option:has(input:checked) { border-color:#70afbd; background:#edf7fa; }
-        .edit-payment-option label { display:flex; align-items:center; gap:7px; font-weight:700; font-size:.9rem; }
-        .edit-payment-option input { margin:0; }
+        .edit-payment-option[data-selected] { border-color:#0b7285; background:#edf7fa; box-shadow:inset 3px 0 #0b7285; }
+        .edit-payment-option-title { display:flex; align-items:center; flex-wrap:wrap; gap:7px; font-weight:700; font-size:.9rem; }
+        .edit-payment-mode-badge { display:none; background:#0b6678; color:#fff; border-radius:999px; padding:1px 8px; font-size:.75rem; }
+        .edit-payment-option[data-selected] .edit-payment-mode-badge { display:inline-block; }
+        .edit-payment-current { margin:5px 0 0; color:#075767; font-weight:700; font-size:.84rem; }
         .edit-payment-option .edit-help { display:block; margin:4px 0 0; }
         .edit-pdf { max-width:640px; }
         .edit-alert { margin:0 0 14px; padding:10px 14px; color:#9a1b14; background:#fff2f2; border:1px solid #f4cccc; border-radius:8px; }
@@ -150,7 +152,10 @@ $savedPdfName = $hasPdf ? (trim((string) ($agreement['pdf_original_name'] ?? '')
                 <div class="edit-grid">
                     <div class="edit-field">
                         <label for="edit-installments">Número de cuotas o pagos</label>
-                        <input class="edit-control" id="edit-installments" type="number" name="installments_total" min="1" max="2147483647" step="1" inputmode="numeric" aria-describedby="edit-payment-summary" value="<?=$escape($value('installments_total'))?>">
+                        <div>
+                            <input class="edit-control" id="edit-installments" type="number" name="installments_total" min="1" max="2147483647" step="1" inputmode="numeric" aria-describedby="edit-payment-current edit-payment-summary" value="<?=$escape($value('installments_total'))?>">
+                            <p class="edit-payment-current" id="edit-payment-current" role="status">Modalidad calculada según las cuotas</p>
+                        </div>
                     </div>
                     <div class="edit-field">
                         <label for="edit-supervision">Dirección o unidad de supervisión</label>
@@ -173,16 +178,16 @@ $savedPdfName = $hasPdf ? (trim((string) ($agreement['pdf_original_name'] ?? '')
                 <fieldset class="edit-payment-mode" aria-describedby="edit-payment-summary">
                     <legend>Modalidad de pago</legend>
                     <div class="edit-payment-options">
-                        <div class="edit-payment-option">
-                            <label for="edit-payment-monthly"><input type="radio" id="edit-payment-monthly" name="edit_payment_indicator" aria-describedby="edit-monthly-help" checked disabled> Pago mensual</label>
+                        <div class="edit-payment-option" id="edit-payment-monthly">
+                            <div class="edit-payment-option-title">Pago mensual <span class="edit-payment-mode-badge">Seleccionado</span></div>
                             <small class="edit-help" id="edit-monthly-help">Una cuota por cada mes de vigencia del convenio. Es la opción que el sistema marca por defecto.</small>
                         </div>
-                        <div class="edit-payment-option">
-                            <label for="edit-payment-milestone"><input type="radio" id="edit-payment-milestone" name="edit_payment_indicator" aria-describedby="edit-milestone-help" disabled> Pago por cumplimiento</label>
+                        <div class="edit-payment-option" id="edit-payment-milestone">
+                            <div class="edit-payment-option-title">Pago por cumplimiento <span class="edit-payment-mode-badge">Seleccionado</span></div>
                             <small class="edit-help" id="edit-milestone-help">Para pagos contra la entrega de servicios o el cumplimiento de actividades. Ingresa el total de pagos pactados; si el convenio contempla un solo pago, ingresa 1.</small>
                         </div>
                     </div>
-                    <p class="edit-help" id="edit-payment-summary" role="status">La modalidad se marca automáticamente según la vigencia y el número de cuotas o pagos.</p>
+                    <p class="edit-help" id="edit-payment-summary">La modalidad se marca automáticamente según la vigencia y el número de cuotas o pagos.</p>
                 </fieldset>
             </section>
             <section class="edit-section">
@@ -206,6 +211,7 @@ const total = document.querySelector('[name="installments_total"]');
 const monthlyPayment = document.getElementById('edit-payment-monthly');
 const milestonePayment = document.getElementById('edit-payment-milestone');
 const paymentSummary = document.getElementById('edit-payment-summary');
+const paymentCurrent = document.getElementById('edit-payment-current');
 const monthlyCount = () => {
     if (!start.value || !end.value || end.valueAsNumber < start.valueAsNumber) return null;
     const [y1, m1] = start.value.split('-').map(Number);
@@ -215,13 +221,16 @@ const monthlyCount = () => {
 let manual = total.value !== '' && total.valueAsNumber !== monthlyCount();
 const showPaymentMode = (suggested) => {
     const entered = total.valueAsNumber;
-    const override = suggested !== null && total.validity.valid && Number.isInteger(entered) && entered !== suggested;
+    const known = suggested !== null && total.validity.valid && Number.isInteger(entered);
+    const override = known && entered !== suggested;
     if (suggested !== null && entered === suggested) manual = false;
-    monthlyPayment.checked = !override;
-    milestonePayment.checked = override;
+    monthlyPayment.toggleAttribute('data-selected', known && !override);
+    milestonePayment.toggleAttribute('data-selected', override);
+    const current = known ? (override ? 'Pago por cumplimiento' : 'Pago mensual') : 'Modalidad por calcular';
+    if (paymentCurrent.textContent !== current) paymentCurrent.textContent = current;
     const message = suggested === null
         ? 'Completa una vigencia válida para calcular las cuotas mensuales.'
-        : `Según la vigencia: ${suggested} ${suggested === 1 ? 'cuota' : 'cuotas'}. Modalidad marcada: ${override ? 'Pago por cumplimiento' : 'Pago mensual'}.`;
+        : `Según la vigencia: ${suggested} ${suggested === 1 ? 'cuota mensual' : 'cuotas mensuales'}. Cambia el número de cuotas para ajustar la modalidad.`;
     if (paymentSummary.textContent !== message) paymentSummary.textContent = message;
 };
 const refreshTotal = () => {
@@ -230,11 +239,13 @@ const refreshTotal = () => {
     showPaymentMode(suggested);
 };
 for (const date of [start, end]) date.addEventListener('input', refreshTotal);
-total.addEventListener('input', () => {
+const onInstallmentChange = () => {
     const suggested = monthlyCount();
     manual = total.validity.badInput || (total.value !== '' && total.valueAsNumber !== suggested);
     showPaymentMode(suggested);
-});
+};
+total.addEventListener('input', onInstallmentChange);
+total.addEventListener('change', onInstallmentChange);
 total.addEventListener('blur', refreshTotal);
 refreshTotal();
 </script>
