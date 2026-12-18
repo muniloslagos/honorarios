@@ -219,6 +219,8 @@ const monthlyCount = () => {
     return y1 >= 1000 && y2 <= 9999 ? (y2 - y1) * 12 + m2 - m1 + 1 : null;
 };
 let manual = total.value !== '' && total.valueAsNumber !== monthlyCount();
+const validityKey = () => start.value + ':' + end.value;
+let lastCalculatedValidity = validityKey();
 const showPaymentMode = (suggested) => {
     const entered = total.valueAsNumber;
     const known = suggested !== null && total.validity.valid && Number.isInteger(entered);
@@ -238,7 +240,18 @@ const refreshTotal = () => {
     if (!manual) total.value = suggested ?? '';
     showPaymentMode(suggested);
 };
-for (const date of [start, end]) date.addEventListener('input', refreshTotal);
+const onValidityChange = () => {
+    const currentValidity = validityKey();
+    if (monthlyCount() !== null && currentValidity !== lastCalculatedValidity) {
+        lastCalculatedValidity = currentValidity;
+        manual = false;
+    }
+    refreshTotal();
+};
+for (const date of [start, end]) {
+    date.addEventListener('input', onValidityChange);
+    date.addEventListener('change', onValidityChange);
+}
 const onInstallmentChange = () => {
     const suggested = monthlyCount();
     manual = total.validity.badInput || (total.value !== '' && total.valueAsNumber !== suggested);
