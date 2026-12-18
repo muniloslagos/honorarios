@@ -18,7 +18,7 @@ $directions = $pdo->query('SELECT name FROM directions WHERE is_active=1 ORDER B
 $decreeStmt = $pdo->prepare('SELECT id,decree_number FROM decrees WHERE honorario_user_id=? ORDER BY decree_date DESC');
 $decreeStmt->execute([$user['id']]);
 $decrees = $decreeStmt->fetchAll(PDO::FETCH_KEY_PAIR);
-$labels = ['agreement_number'=>'Nombre Convenio','agreement_date'=>'Fecha convenio','start_date'=>'Fecha Inicio','end_date'=>'Fecha Fin','program_item'=>'Programa o ítem','profession_experience'=>'Profesión, oficio y/o experiencia'];
+$labels = ['agreement_number'=>'Nombre del convenio','agreement_date'=>'Fecha del convenio','start_date'=>'Fecha de inicio','end_date'=>'Fecha de término','program_item'=>'Programa o imputación presupuestaria','profession_experience'=>'Profesión, oficio o experiencia'];
 $error = '';
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
@@ -68,32 +68,116 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 $escape = static fn($value) => htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 $value = static fn($key) => $_POST[$key] ?? $agreement[$key] ?? '';
+$hasPdf = !empty($agreement['pdf_path']);
+$savedPdfName = $hasPdf ? (trim((string) ($agreement['pdf_original_name'] ?? '')) ?: 'PDF actual del convenio') : '';
 ?>
-<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Editar convenio</title>
-<style>body{font:16px system-ui;background:#f4f8fb;color:#16364f;margin:0}main{max-width:850px;margin:24px auto;padding:24px;background:#fff;border-radius:12px}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}label{display:grid;gap:5px}input,select,button{font:inherit;padding:8px;border:1px solid #c9dced;border-radius:8px;min-width:0}button{background:#0b7285;color:#fff;cursor:pointer}[role=alert]{color:#9a1b14}</style>
-<style><?php require __DIR__ . '/assets/honorario-navigation.css'; ?></style>
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Editar convenio</title>
+    <link rel="stylesheet" href="assets/honorario-navigation.css">
     <link rel="stylesheet" href="assets/honorario-pdf-picker.css">
     <script defer src="assets/honorario-pdf-picker.js"></script>
+    <style>
+        body { margin:0; background:#f1f6fa; color:#16364f; font:1rem/1.45 "Segoe UI", system-ui, sans-serif; }
+        .agreement-edit, .agreement-edit * { box-sizing:border-box; }
+        .agreement-edit { width:100%; max-width:1040px; margin-inline:auto; padding:clamp(16px, 3vw, 36px); container-type:inline-size; }
+        .edit-heading { margin:0 0 6px; font-size:clamp(1.6rem, 3vw, 2rem); line-height:1.2; color:#15344c; }
+        .edit-intro { margin:0 0 20px; color:#536d83; }
+        .edit-card { background:#fff; border:1px solid #d4e3ef; border-radius:14px; box-shadow:0 10px 26px #15344c0b; }
+        .edit-section { margin:0; padding:18px clamp(14px, 3vw, 26px); }
+        .edit-section + .edit-section { border-top:1px solid #e3edf5; }
+        .edit-section h2 { margin:0 0 12px; font-size:1rem; }
+        .edit-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); align-items:start; gap:14px 16px; }
+        .edit-field { display:flex; flex-direction:column; gap:5px; min-width:0; }
+        @supports (grid-template-rows:subgrid) {
+            .edit-grid > .edit-field { display:grid; grid-row:span 2; grid-template-rows:subgrid; row-gap:5px; align-items:start; }
+            .edit-grid > .edit-field > label { align-self:end; }
+        }
+        .edit-field label { color:#35566f; font-size:.86rem; font-weight:650; }
+        .edit-control { display:block; width:100%; min-width:0; min-height:42px; padding:8px 10px; border:1px solid #c9dced; border-radius:8px; color:inherit; background:#fff; font:inherit; font-size:.95rem; }
+        .edit-control:focus-visible, .edit-button:focus-visible { outline:2px solid #0b7285; outline-offset:2px; }
+        .edit-help { margin:7px 0 0; color:#536d83; font-size:.84rem; }
+        .edit-pdf { max-width:640px; }
+        .edit-alert { margin:0 0 14px; padding:10px 14px; color:#9a1b14; background:#fff2f2; border:1px solid #f4cccc; border-radius:8px; }
+        .edit-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; padding:14px clamp(14px, 3vw, 26px); border-top:1px solid #e3edf5; }
+        .edit-button { display:inline-flex; align-items:center; justify-content:center; min-height:40px; padding:8px 15px; border:1px solid #c9dced; border-radius:8px; background:#fff; color:#086374; font:inherit; font-size:.9rem; font-weight:650; text-decoration:none; cursor:pointer; }
+        .edit-button:hover { background:#eef7fa; }
+        .edit-button-primary { border-color:#0b7285; background:#0b7285; color:#fff; }
+        .edit-button-primary:hover { background:#095c6c; }
+        @container (max-width: 760px) { .edit-grid { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+        @container (max-width: 520px) { .edit-grid { grid-template-columns:minmax(0, 1fr); } .edit-actions > * { flex:1; } }
+    </style>
+</head>
+<body>
 <?php require __DIR__ . '/src/honorario_topbar.php'; ?>
 <div class="honorario-layout">
-<?php $honorarioActivePage = 'convenios.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
-<main><h1>Editar convenio</h1>
-<?php if ($error !== ''): ?><p role="alert"><?=$escape($error)?></p><?php endif; ?>
-<form method="post" enctype="multipart/form-data">
-<input type="hidden" name="csrf" value="<?=$escape($_SESSION['edit_agreement_csrf'])?>">
-<?php foreach ($labels as $field=>$label): ?>
-<label><?=$escape($label)?><input name="<?=$field?>" type="<?=str_ends_with($field, '_date') ? 'date' : 'text'?>" required value="<?=$escape($value($field))?>"></label>
-<?php endforeach; ?>
-<label>Número de cuotas o pagos <input type="number" name="installments_total" min="1" max="2147483647" step="1" inputmode="numeric" aria-describedby="edit-payment-help" value="<?=$escape($value('installments_total'))?>"><small id="edit-payment-help">Una cuota por cada mes de vigencia corresponde a pago mensual. Si el convenio contempla otra cantidad de pagos, indica el total pactado. Si es un solo pago, ingresa 1.</small></label>
-<label>Dirección o unidad de supervisión <select name="supervision_unit">
-<?php foreach (array_unique(array_merge($directions, [(string) $agreement['supervision_unit']])) as $name): ?><option <?=$name === $value('supervision_unit') ? 'selected' : ''?> value="<?=$escape($name)?>"><?=$escape($name)?></option><?php endforeach; ?>
-</select></label>
-<label>Decreto <select name="decree_id"><option value="">Sin decreto</option>
-<?php foreach ($decrees as $decreeId=>$number): ?><option <?=(int) $decreeId === (int) $value('decree_id') ? 'selected' : ''?> value="<?=(int) $decreeId?>"><?=$escape($number)?></option><?php endforeach; ?>
-</select></label>
-<div><label for="edit-agreement-pdf">Convenio PDF firmado</label><input type="file" id="edit-agreement-pdf" name="agreement_pdf" accept="application/pdf" data-pdf-picker <?=empty($agreement['pdf_path']) ? 'required' : ''?>><?php if (!empty($agreement['pdf_path'])): ?><small>Si no eliges otro archivo, se conserva el PDF actual.</small><?php endif; ?></div>
-<div><button type="submit">Guardar cambios</button> <a href="convenios.php">Cancelar</a></div>
-</form></main></div>
+    <?php $honorarioActivePage = 'convenios.php'; require __DIR__ . '/src/honorario_navigation.php'; ?>
+    <main class="agreement-edit">
+        <h1 class="edit-heading">Editar convenio</h1>
+        <p class="edit-intro">Actualiza los datos del convenio y reemplaza el PDF firmado solo si es necesario.</p>
+        <?php if ($error !== ''): ?><p class="edit-alert" role="alert"><?=$escape($error)?></p><?php endif; ?>
+        <form class="edit-card" method="post" enctype="multipart/form-data">
+            <input type="hidden" name="csrf" value="<?=$escape($_SESSION['edit_agreement_csrf'])?>">
+            <?php foreach ([
+                'Datos del convenio' => ['agreement_number', 'program_item', 'profession_experience'],
+                'Fechas y vigencia' => ['agreement_date', 'start_date', 'end_date'],
+            ] as $section => $fields): ?>
+                <section class="edit-section">
+                    <h2><?=$escape($section)?></h2>
+                    <div class="edit-grid">
+                        <?php foreach ($fields as $field): ?>
+                            <div class="edit-field">
+                                <label for="edit-<?=$field?>"><?=$escape($labels[$field])?></label>
+                                <input class="edit-control" id="edit-<?=$field?>" name="<?=$field?>" type="<?=str_ends_with($field, '_date') ? 'date' : 'text'?>" required value="<?=$escape($value($field))?>">
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </section>
+            <?php endforeach; ?>
+            <section class="edit-section">
+                <h2>Pagos y supervisión</h2>
+                <div class="edit-grid">
+                    <div class="edit-field">
+                        <label for="edit-installments">Número de cuotas o pagos</label>
+                        <input class="edit-control" id="edit-installments" type="number" name="installments_total" min="1" max="2147483647" step="1" inputmode="numeric" aria-describedby="edit-payment-help" value="<?=$escape($value('installments_total'))?>">
+                    </div>
+                    <div class="edit-field">
+                        <label for="edit-supervision">Dirección o unidad de supervisión</label>
+                        <select class="edit-control" name="supervision_unit" id="edit-supervision">
+                            <?php foreach (array_unique(array_merge($directions, [(string) $agreement['supervision_unit']])) as $name): ?>
+                                <option <?=$name === $value('supervision_unit') ? 'selected' : ''?> value="<?=$escape($name)?>"><?=$escape($name !== '' ? $name : 'Selecciona una unidad')?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="edit-field">
+                        <label for="edit-decree">Decreto aprobatorio</label>
+                        <select class="edit-control" name="decree_id" id="edit-decree">
+                            <option value="">Sin decreto</option>
+                            <?php foreach ($decrees as $decreeId => $number): ?>
+                                <option <?=(int) $decreeId === (int) $value('decree_id') ? 'selected' : ''?> value="<?=(int) $decreeId?>"><?=$escape($number)?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+                <p class="edit-help" id="edit-payment-help">El pago mensual considera una cuota por cada mes de vigencia. Si el convenio contempla otra modalidad, indica el total de pagos pactados. Para un pago único, ingresa 1.</p>
+            </section>
+            <section class="edit-section">
+                <h2><label for="edit-agreement-pdf">Convenio PDF firmado</label></h2>
+                <div class="edit-pdf">
+                    <input type="file" id="edit-agreement-pdf" name="agreement_pdf" accept="application/pdf" data-pdf-picker <?=$hasPdf ? 'data-saved-pdf-name="' . $escape($savedPdfName) . '" aria-describedby="edit-pdf-help"' : 'required'?>>
+                    <?php if ($hasPdf): ?><p class="edit-help" id="edit-pdf-help">Si no seleccionas otro archivo, se conserva el PDF actual.</p><?php endif; ?>
+                </div>
+            </section>
+            <div class="edit-actions">
+                <a class="edit-button" href="convenios.php">Cancelar</a>
+                <button class="edit-button edit-button-primary" type="submit">Guardar cambios</button>
+            </div>
+        </form>
+    </main>
+</div>
 <script>
 const start = document.querySelector('[name="start_date"]');
 const end = document.querySelector('[name="end_date"]');
@@ -115,4 +199,5 @@ total.addEventListener('input', () => {
 total.addEventListener('blur', refreshTotal);
 refreshTotal();
 </script>
+</body>
 </html>
